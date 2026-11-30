@@ -1,12 +1,16 @@
+"""Flask application factory for RiftReview LoL Match History & Analytics API."""
 from __future__ import annotations
 
+import os
 import uuid
+from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from flask import Flask, g
 
-from .config import Config
+from .config import CONFIG_MAP, DevLiteConfig
+from .extensions import db, init_redis, migrate
 
 
 def _generate_rsa_pair() -> tuple[str, str]:
@@ -22,15 +26,27 @@ def _generate_rsa_pair() -> tuple[str, str]:
 
 def create_app(config_name: str | None = None) -> Flask:
     app = Flask(__name__)
-    app.config.from_object(Config)
+    env_name = (config_name or os.getenv("APP_ENV") or "devlite").strip().lower()
+    cfg_cls = CONFIG_MAP.get(env_name, DevLiteConfig)
+    app.config.from_object(cfg_cls)
     app.json.sort_keys = False
     app.json.ensure_ascii = False
-    if config_name == "test":
-        app.config["TESTING"] = True
 
-    priv, pub = _generate_rsa_pair()
-    app.config["JWT_PRIVATE_KEY_PEM"] = priv
-    app.config["JWT_PUBLIC_KEY_PEM"] = pub
+    uri = app.config.get("SQLALCHEMY_DATABASE_URI", "")
+    if uri.startswith("sqlite:///") and not uri.endswith(":memory:"):
+        db_path = Path(uri.removeprefix("sqlite:///"))
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if not app.config.get("JWT_PRIVATE_KEY_PEM") or not app.config.get("JWT_PUBLIC_KEY_PEM"):
+        priv, pub = _generate_rsa_pair()
+        app.config["JWT_PRIVATE_KEY_PEM"] = priv
+        app.config["JWT_PUBLIC_KEY_PEM"] = pub
+
+    db.init_app(app)
+    from . import models  # noqa: F401
+
+    migrate.init_app(app, db)
+    init_redis(app)
 
     @app.before_request
     def _assign_trace_id():
@@ -45,9 +61,7 @@ def create_app(config_name: str | None = None) -> Flask:
 
     from .api import register_blueprints
     from .api.errors import register_error_handlers
-    from .api.mock_data import reset_mock_store
 
-    reset_mock_store()
     register_blueprints(app)
     register_error_handlers(app)
 

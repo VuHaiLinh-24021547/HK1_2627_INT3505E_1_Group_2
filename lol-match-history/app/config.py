@@ -1,10 +1,11 @@
-"""Minimal configuration for the Week 12 mock/seed API scaffold."""
+"""Application configuration for Dev (Postgres+Redis), DevLite (SQLite+FakeRedis), Test, and Prod."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+INSTANCE_DIR = BASE_DIR / "instance"
 
 DEFAULT_SCOPES = ["players:read", "players:sync", "matches:read", "static:read"]
 
@@ -15,15 +16,70 @@ class Config:
     API_VERSION = "1.0.0"
     PROBLEM_TYPE_BASE = os.getenv("PROBLEM_TYPE_BASE", "https://lol-match-history.local/errors/")
 
-    SYNC_COOLDOWN_SEC = int(os.getenv("SYNC_COOLDOWN_SEC", "120"))
+    SQLALCHEMY_DATABASE_URI = os.getenv(
+        "DATABASE_URL",
+        f"sqlite:///{INSTANCE_DIR / 'devlite.db'}",
+    )
+    SQLALCHEMY_TRACK_MODIFICATIONS = False
 
+    REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    USE_FAKE_REDIS = os.getenv("USE_FAKE_REDIS", "false").lower() in {"1", "true", "yes"}
+
+    SYNC_MODE = os.getenv("SYNC_MODE", "rq")
+    SYNC_COOLDOWN_SEC = int(os.getenv("SYNC_COOLDOWN_SEC", "120"))
+    SYNC_JOB_TTL_SEC = int(os.getenv("SYNC_JOB_TTL_SEC", "86400"))
+    IDEMPOTENCY_TTL_SEC = int(os.getenv("IDEMPOTENCY_TTL_SEC", "86400"))
+
+    RIOT_API_KEY = os.getenv("RIOT_API_KEY", "")
+
+    ENABLE_DEV_OAUTH = os.getenv("ENABLE_DEV_OAUTH", "true").lower() in {"1", "true", "yes"}
     JWT_ALGORITHMS = ["RS256", "ES256"]
     JWT_ISSUER = os.getenv("JWT_ISSUER", "http://127.0.0.1:5000")
     JWT_AUDIENCE = os.getenv("JWT_AUDIENCE", "lol-match-history-api")
     JWT_ACCESS_TTL_SEC = int(os.getenv("JWT_ACCESS_TTL_SEC", "900"))
-    JWT_KID = "lol-match-history-dev"
+    JWT_KID = os.getenv("JWT_KID", "lol-match-history-dev")
+    JWT_JWKS_URL = os.getenv("JWT_JWKS_URL", "")
+    JWT_PRIVATE_KEY_PEM = os.getenv("JWT_PRIVATE_KEY_PEM", "")
+    JWT_PUBLIC_KEY_PEM = os.getenv("JWT_PUBLIC_KEY_PEM", "")
 
     OAUTH_CLIENTS = {
         "demo-client": {"secret": "demo-secret", "scopes": DEFAULT_SCOPES},
+        "other-client": {"secret": "other-secret", "scopes": DEFAULT_SCOPES},
         "readonly-client": {"secret": "readonly-secret", "scopes": ["matches:read"]},
     }
+
+
+class DevConfig(Config):
+    DEBUG = True
+    USE_FAKE_REDIS = False
+    SYNC_MODE = os.getenv("SYNC_MODE", "rq")
+
+
+class DevLiteConfig(Config):
+    DEBUG = True
+    SQLALCHEMY_DATABASE_URI = os.getenv("DATABASE_URL", f"sqlite:///{INSTANCE_DIR / 'devlite.db'}")
+    USE_FAKE_REDIS = True
+    SYNC_MODE = "thread"
+
+
+class TestConfig(Config):
+    TESTING = True
+    SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
+    USE_FAKE_REDIS = True
+    SYNC_MODE = "inline"
+    ENABLE_DEV_OAUTH = True
+
+
+class ProdConfig(Config):
+    DEBUG = False
+    USE_FAKE_REDIS = False
+    ENABLE_DEV_OAUTH = False
+    SYNC_MODE = os.getenv("SYNC_MODE", "rq")
+
+
+CONFIG_MAP = {
+    "dev": DevConfig,
+    "devlite": DevLiteConfig,
+    "test": TestConfig,
+    "prod": ProdConfig,
+}
