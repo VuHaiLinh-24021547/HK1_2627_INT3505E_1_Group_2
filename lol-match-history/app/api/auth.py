@@ -1,4 +1,4 @@
-"""JWT RS256 issuing and verification for the Week 12 mock API."""
+"""JWT RS256/ES256 issuing, verification, scope checks, and Redis jti revocation."""
 from __future__ import annotations
 
 import time
@@ -8,7 +8,10 @@ from functools import wraps
 import jwt
 from flask import current_app, g, request
 
+from ..extensions import get_redis
 from .errors import ApiError
+
+REVOKED_JTI_PREFIX = "revoked:jti:"
 
 
 def _www_auth(error: str, description: str, scope: str | None = None) -> dict[str, str]:
@@ -20,6 +23,19 @@ def _www_auth(error: str, description: str, scope: str | None = None) -> dict[st
 
 def _unauthorized(code: str, detail: str, error: str = "invalid_token") -> ApiError:
     return ApiError(401, code, detail, headers=_www_auth(error, detail))
+
+
+def revoke_token(jti: str, exp: int | None = None) -> None:
+    cfg = current_app.config
+    if exp is not None:
+        ttl = max(int(exp - time.time()), 1)
+    else:
+        ttl = int(cfg["JWT_ACCESS_TTL_SEC"])
+    get_redis().set(f"{REVOKED_JTI_PREFIX}{jti}", "1", ex=ttl)
+
+
+def is_token_revoked(jti: str) -> bool:
+    return bool(get_redis().exists(f"{REVOKED_JTI_PREFIX}{jti}"))
 
 
 def issue_access_token(subject: str, scopes: list[str]) -> tuple[str, int]:
@@ -51,7 +67,7 @@ def decode_token(token: str) -> dict:
     if header.get("alg") not in allowed:
         raise _unauthorized("INVALID_TOKEN", "The token signing algorithm is not allowed.")
     try:
-        return jwt.decode(
+        claims = jwt.decode(
             token,
             cfg["JWT_PUBLIC_KEY_PEM"],
             algorithms=allowed,
@@ -71,6 +87,10 @@ def decode_token(token: str) -> dict:
         raise _unauthorized("INVALID_TOKEN", f"The access token is missing the '{exc.claim}' claim.") from None
     except jwt.PyJWTError:
         raise _unauthorized("INVALID_TOKEN", "The access token signature is invalid.") from None
+
+    if is_token_revoked(str(claims["jti"])):
+        raise _unauthorized("TOKEN_REVOKED", "The access token has been revoked.")
+    return claims
 
 
 def authenticate_request() -> dict:

@@ -1,22 +1,24 @@
-"""Mock/seed endpoint: POST /api/v1/players/<puuid>/sync-jobs (Idempotency-Key + Cooldown 120s)."""
+"""Sync job endpoints backed by PostgreSQL/SQLite + Redis (Idempotency-Key, Cooldown 120s, Object-Level Auth)."""
 from __future__ import annotations
 
-import hashlib
 import json
-import math
-import time
 import uuid
 from datetime import datetime, timezone
 
-from flask import Response, current_app, g, jsonify, request
+from flask import current_app, g, jsonify, request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ..extensions import db, get_redis
+from ..models import Player
 from . import api_v1
 from .auth import require_scopes
 from .errors import ApiError
-from .mock_data import COOLDOWNS, IDEMPOTENCY_STORE, PLAYERS, SYNC_JOBS
+from .idempotency import abort_idempotency, begin_idempotency, complete_idempotency, compute_request_hash, parse_idempotency_key
 
 SUPPORTED_REGIONS = {"vn2", "sg2", "tw2", "oc1", "kr", "jp1", "euw1", "eun1", "tr1", "ru", "na1", "br1", "la1", "la2"}
+
+SYNC_COOLDOWN_PREFIX = "sync:cooldown:"
+SYNC_JOB_PREFIX = "sync:job:"
 
 
 class SyncJobRequest(BaseModel):
@@ -36,12 +38,8 @@ class SyncJobRequest(BaseModel):
         return norm
 
 
-def _request_hash(raw: bytes) -> str:
-    try:
-        canonical = json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":")).encode() if raw.strip() else b""
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        canonical = raw
-    return hashlib.sha256(request.method.encode() + b" " + request.path.encode() + b"\n" + canonical).hexdigest()
+def _public_job(job: dict) -> dict:
+    return {k: v for k, v in job.items() if k != "createdBy"}
 
 
 @api_v1.post("/players/<puuid>/sync-jobs")
@@ -51,59 +49,48 @@ def create_sync_job(puuid: str):
     if raw.strip() and not request.is_json:
         raise ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "Request body must be sent as Content-Type: application/json.")
 
-    idem_header = request.headers.get("Idempotency-Key")
-    store_key = None
-    req_hash = _request_hash(raw)
-    if idem_header:
-        try:
-            parsed = uuid.UUID(idem_header.strip())
-            if parsed.version != 4:
-                raise ValueError
-        except ValueError:
-            raise ApiError(400, "INVALID_IDEMPOTENCY_KEY", "Idempotency-Key must be a UUID v4.") from None
-        store_key = f"{g.auth['sub']}:{parsed}"
-        existing = IDEMPOTENCY_STORE.get(store_key)
-        if existing:
-            if existing["hash"] != req_hash:
-                raise ApiError(
-                    422,
-                    "IDEMPOTENCY_KEY_REUSED",
-                    "This Idempotency-Key was already used with a different request payload.",
-                )
-            resp = Response(existing["body"], status=existing["status"], mimetype="application/json")
-            for k, v in existing["headers"].items():
-                resp.headers[k] = v
-            resp.headers["Idempotent-Replayed"] = "true"
-            return resp
+    idem_key = parse_idempotency_key(request.headers.get("Idempotency-Key"))
+    idem_scope = f"{g.auth['sub']}:sync-jobs:{puuid}"
+    idem_ttl = int(current_app.config["IDEMPOTENCY_TTL_SEC"])
+    req_hash = compute_request_hash(request.method, request.path, raw)
 
-    if not raw.strip():
-        data = {}
-    else:
-        try:
-            data = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            raise ApiError(400, "MALFORMED_JSON", "Request body is not valid JSON.") from None
-    if not isinstance(data, dict):
-        raise ApiError(400, "MALFORMED_JSON", "Request body must be a JSON object.")
+    if idem_key:
+        replayed = begin_idempotency(idem_scope, idem_key, req_hash, idem_ttl)
+        if replayed is not None:
+            return replayed
 
-    req = SyncJobRequest.model_validate(data)
+    try:
+        if not raw.strip():
+            data = {}
+        else:
+            try:
+                data = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                raise ApiError(400, "MALFORMED_JSON", "Request body is not valid JSON.") from None
+        if not isinstance(data, dict):
+            raise ApiError(400, "MALFORMED_JSON", "Request body must be a JSON object.")
 
-    player = PLAYERS.get(puuid)
-    if player is None:
-        raise ApiError(404, "PLAYER_NOT_FOUND", f"Player '{puuid}' does not exist.")
-    if req.region and req.region != player["region"]:
-        raise ApiError(
-            422,
-            "REGION_MISMATCH",
-            f"Player belongs to region '{player['region']}', not '{req.region}'.",
-            errors=[{"field": "region", "code": "mismatch", "message": f"Expected '{player['region']}'."}],
-        )
+        req = SyncJobRequest.model_validate(data)
 
-    cooldown_sec = int(current_app.config["SYNC_COOLDOWN_SEC"])
-    last_ts = COOLDOWNS.get(puuid)
-    if last_ts is not None:
-        remaining = int(math.ceil(cooldown_sec - (time.time() - last_ts)))
-        if remaining > 0:
+        player = db.session.get(Player, puuid)
+        if player is None:
+            raise ApiError(404, "PLAYER_NOT_FOUND", f"Player '{puuid}' does not exist.")
+        if req.region and req.region != player.region:
+            raise ApiError(
+                422,
+                "REGION_MISMATCH",
+                f"Player belongs to region '{player.region}', not '{req.region}'.",
+                errors=[{"field": "region", "code": "mismatch", "message": f"Expected '{player.region}'."}],
+            )
+
+        r = get_redis()
+        cooldown_sec = int(current_app.config["SYNC_COOLDOWN_SEC"])
+        cooldown_key = f"{SYNC_COOLDOWN_PREFIX}{puuid}"
+        acquired_cooldown = r.set(cooldown_key, "1", nx=True, ex=cooldown_sec)
+        if not acquired_cooldown:
+            remaining = int(r.ttl(cooldown_key))
+            if remaining < 1:
+                remaining = 1
             raise ApiError(
                 429,
                 "SYNC_COOLDOWN_ACTIVE",
@@ -112,33 +99,53 @@ def create_sync_job(puuid: str):
                 retryAfterSeconds=remaining,
             )
 
-    COOLDOWNS[puuid] = time.time()
-    job_id = uuid.uuid4().hex
-    now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    job = {
-        "jobId": job_id,
-        "status": "queued",
-        "puuid": puuid,
-        "region": player["region"],
-        "count": req.count,
-        "queueId": req.queueId,
-        "createdAt": now_iso,
-        "startedAt": None,
-        "finishedAt": None,
-        "result": None,
-        "error": None,
-    }
-    SYNC_JOBS[job_id] = job
-    location = f"/api/v1/sync-jobs/{job_id}"
-
-    resp = jsonify(job)
-    resp.status_code = 202
-    resp.headers["Location"] = location
-    if store_key:
-        IDEMPOTENCY_STORE[store_key] = {
-            "hash": req_hash,
-            "status": 202,
-            "body": resp.get_data(as_text=True),
-            "headers": {"Location": location},
+        job_id = uuid.uuid4().hex
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        job_record = {
+            "jobId": job_id,
+            "status": "queued",
+            "puuid": puuid,
+            "region": player.region,
+            "count": req.count,
+            "queueId": req.queueId,
+            "createdAt": now_iso,
+            "startedAt": None,
+            "finishedAt": None,
+            "result": None,
+            "error": None,
+            "createdBy": g.auth["sub"],
         }
-    return resp
+        job_ttl = int(current_app.config["SYNC_JOB_TTL_SEC"])
+        r.set(f"{SYNC_JOB_PREFIX}{job_id}", json.dumps(job_record), ex=job_ttl)
+        location = f"/api/v1/sync-jobs/{job_id}"
+
+        resp = jsonify(_public_job(job_record))
+        resp.status_code = 202
+        resp.headers["Location"] = location
+        if idem_key:
+            complete_idempotency(
+                idem_scope,
+                idem_key,
+                req_hash,
+                202,
+                resp.get_data(as_text=True),
+                {"Location": location},
+                idem_ttl,
+            )
+        return resp
+    except Exception:
+        if idem_key:
+            abort_idempotency(idem_scope, idem_key)
+        raise
+
+
+@api_v1.get("/sync-jobs/<job_id>")
+@require_scopes("players:sync")
+def get_sync_job(job_id: str):
+    raw = get_redis().get(f"{SYNC_JOB_PREFIX}{job_id}")
+    if not raw:
+        raise ApiError(404, "SYNC_JOB_NOT_FOUND", f"Sync job '{job_id}' was not found.")
+    job = json.loads(raw)
+    if job.get("createdBy") != g.auth["sub"]:
+        raise ApiError(404, "SYNC_JOB_NOT_FOUND", f"Sync job '{job_id}' was not found.")
+    return jsonify(_public_job(job)), 200
