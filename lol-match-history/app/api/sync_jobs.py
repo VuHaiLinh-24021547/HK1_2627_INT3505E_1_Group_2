@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..extensions import db, get_redis
 from ..models import Player
+from ..services.sync_service import enqueue_sync_job
 from . import api_v1
 from .auth import require_scopes
 from .errors import ApiError
@@ -117,6 +118,10 @@ def create_sync_job(puuid: str):
         }
         job_ttl = int(current_app.config["SYNC_JOB_TTL_SEC"])
         r.set(f"{SYNC_JOB_PREFIX}{job_id}", json.dumps(job_record), ex=job_ttl)
+        enqueue_sync_job(job_id)
+        latest_raw = r.get(f"{SYNC_JOB_PREFIX}{job_id}")
+        if latest_raw:
+            job_record = json.loads(latest_raw)
         location = f"/api/v1/sync-jobs/{job_id}"
 
         resp = jsonify(_public_job(job_record))

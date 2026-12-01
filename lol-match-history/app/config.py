@@ -31,6 +31,17 @@ class Config:
     IDEMPOTENCY_TTL_SEC = int(os.getenv("IDEMPOTENCY_TTL_SEC", "86400"))
 
     RIOT_API_KEY = os.getenv("RIOT_API_KEY", "")
+    RIOT_RATE_LIMIT_SHORT_MAX = int(os.getenv("RIOT_RATE_LIMIT_SHORT_MAX", "20"))
+    RIOT_RATE_LIMIT_SHORT_WINDOW = float(os.getenv("RIOT_RATE_LIMIT_SHORT_WINDOW", "1.0"))
+    RIOT_RATE_LIMIT_LONG_MAX = int(os.getenv("RIOT_RATE_LIMIT_LONG_MAX", "100"))
+    RIOT_RATE_LIMIT_LONG_WINDOW = float(os.getenv("RIOT_RATE_LIMIT_LONG_WINDOW", "120.0"))
+    RIOT_HTTP_TIMEOUT_SEC = float(os.getenv("RIOT_HTTP_TIMEOUT_SEC", "10.0"))
+    RIOT_MAX_RETRIES = int(os.getenv("RIOT_MAX_RETRIES", "3"))
+
+    PLAYER_CACHE_TTL_SEC = int(os.getenv("PLAYER_CACHE_TTL_SEC", "300"))
+    DDRAGON_BASE_URL = os.getenv("DDRAGON_BASE_URL", "https://ddragon.leagueoflegends.com")
+    DDRAGON_CACHE_TTL_SEC = int(os.getenv("DDRAGON_CACHE_TTL_SEC", "86400"))
+    ML_MODEL_PATH = os.getenv("ML_MODEL_PATH", str(INSTANCE_DIR / "ml" / "win_prob_model.pkl"))
 
     ENABLE_DEV_OAUTH = os.getenv("ENABLE_DEV_OAUTH", "true").lower() in {"1", "true", "yes"}
     JWT_ALGORITHMS = ["RS256", "ES256"]

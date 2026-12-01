@@ -1,0 +1,507 @@
+"""LightGBM Win Probability training, persistence, and Match Review WPA% inference."""
+from __future__ import annotations
+
+import math
+import pickle
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from flask import current_app
+from lightgbm import LGBMClassifier
+from sklearn.metrics import log_loss, roc_auc_score
+from sqlalchemy import select
+
+from ..extensions import db
+from ..models import Match, MatchParticipant, MatchTimeline
+from .features import (
+    FEATURE_NAMES,
+    _estimate_event_gold_swing,
+    _participant_team_map,
+    extract_match_frames_dataset,
+    interpolate_state_at_timestamp,
+    resolve_participant_id_map,
+    state_to_feature_vector,
+)
+from .stats_store import MatchupStatsStore
+
+_HIGHLIGHT_EVENT_TYPES = frozenset({"CHAMPION_KILL", "ELITE_MONSTER_KILL", "BUILDING_KILL"})
+
+
+def _default_model_path() -> Path:
+    configured = current_app.config.get("ML_MODEL_PATH")
+    if configured:
+        return Path(configured)
+    return Path(current_app.instance_path) / "ml" / "win_prob_model.pkl"
+
+
+def heuristic_blue_win_prob(state: dict[str, Any]) -> float:
+    """Logistic fallback estimating blue-side win probability (0..1) when no trained model exists."""
+    init_logit = (float(state.get("initial_win_rate", 0.5)) - 0.5) * 4.0
+    gold_score = float(state.get("blue_gold_diff", 0.0)) / 3000.0
+    xp_score = float(state.get("blue_xp_diff", 0.0)) / 3500.0
+    obj_score = (
+        0.20 * float(state.get("blue_kills_diff", 0.0))
+        + 0.45 * float(state.get("blue_dragons_diff", 0.0))
+        + 0.30 * float(state.get("blue_heralds_diff", 0.0))
+        + 0.12 * float(state.get("blue_grubs_diff", 0.0))
+        + 1.10 * float(state.get("blue_barons_diff", 0.0))
+        + 0.35 * float(state.get("blue_towers_diff", 0.0))
+        + 0.80 * float(state.get("blue_inhibitors_diff", 0.0))
+    )
+    scale_score = (float(state.get("blue_time_wr_diff", 0.0)) + 0.5 * float(state.get("blue_scaling_diff", 0.0))) * 2.5
+    z = max(-10.0, min(10.0, init_logit + gold_score + xp_score + obj_score + scale_score))
+    return float(1.0 / (1.0 + math.exp(-z)))
+
+
+def load_win_model(model_path: str | Path | None = None) -> dict[str, Any] | None:
+    """Load persisted LightGBM model bundle from disk, or return `None` if missing."""
+    path = Path(model_path) if model_path is not None else _default_model_path()
+    if not path.is_file():
+        return None
+    with path.open("rb") as f:
+        bundle = pickle.load(f)
+    if isinstance(bundle, dict) and "model" in bundle and "stats_store" in bundle:
+        return bundle
+    return None
+
+
+def _split_matches_by_id(records: list[tuple[Match, list[MatchParticipant], MatchTimeline]]) -> tuple[list, list]:
+    """Deterministic 80/20 split by `match_id`, keeping both outcome classes in train when available."""
+    ordered = sorted(records, key=lambda r: r[0].match_id)
+    n = len(ordered)
+    val_size = max(1, round(n * 0.2))
+    train = ordered[:-val_size]
+    val = ordered[-val_size:]
+
+    train_labels = {m.winning_team_id for m, _, _ in train}
+    all_labels = {m.winning_team_id for m, _, _ in ordered}
+    if len(all_labels) == 2 and len(train_labels) < 2 and len(val) > 1:
+        # Swap one element so train contains both outcomes
+        for idx, item in enumerate(val):
+            if item[0].winning_team_id not in train_labels:
+                train.append(item)
+                val.pop(idx)
+                break
+    return train, val
+
+
+def train_win_probability_model(
+    output_path: str | Path | None = None,
+    min_matches: int = 6,
+    random_state: int = 42,
+) -> dict[str, Any]:
+    """Train LightGBM win probability classifier with Leave-One-Match-Out stats & save `.pkl`."""
+    rows = db.session.execute(
+        select(Match, MatchTimeline)
+        .join(MatchTimeline, Match.match_id == MatchTimeline.match_id)
+        .where(Match.game_duration >= 600)
+        .order_by(Match.match_id.asc())
+    ).all()
+
+    match_ids = [m.match_id for m, _ in rows]
+    participants_by_match: dict[str, list[MatchParticipant]] = defaultdict(list)
+    if match_ids:
+        all_parts = (
+            db.session.execute(
+                select(MatchParticipant)
+                .where(MatchParticipant.match_id.in_(match_ids))
+                .order_by(MatchParticipant.team_id.asc(), MatchParticipant.puuid.asc())
+            )
+            .scalars()
+            .all()
+        )
+        for p in all_parts:
+            participants_by_match[p.match_id].append(p)
+
+    valid_records = [
+        (m, participants_by_match[m.match_id], tl)
+        for m, tl in rows
+        if len(participants_by_match[m.match_id]) >= 10 and len(tl.frames_jsonb or []) >= 2
+    ]
+
+    if len(valid_records) < min_matches:
+        raise ValueError(
+            f"Need at least {min_matches} valid matches with >=10 participants and timelines (found {len(valid_records)})."
+        )
+
+    train_records, val_records = _split_matches_by_id(valid_records)
+
+    # Fit MatchupStatsStore strictly on training matches to prevent val leakage
+    stats_store = MatchupStatsStore(prior_weight=6.0)
+    for m, parts, _ in train_records:
+        stats_store.add_match(parts, m.game_duration)
+
+    X_train_list: list[np.ndarray] = []
+    y_train_list: list[int] = []
+    for m, parts, tl in train_records:
+        for item in extract_match_frames_dataset(m, parts, tl, stats_store, leave_one_out=True):
+            X_train_list.append(item["features"])
+            y_train_list.append(item["label"])
+
+    X_val_list: list[np.ndarray] = []
+    y_val_list: list[int] = []
+    for m, parts, tl in val_records:
+        for item in extract_match_frames_dataset(m, parts, tl, stats_store, leave_one_out=False):
+            X_val_list.append(item["features"])
+            y_val_list.append(item["label"])
+
+    X_train = np.vstack(X_train_list)
+    y_train = np.asarray(y_train_list, dtype=np.int32)
+    X_val = np.vstack(X_val_list)
+    y_val = np.asarray(y_val_list, dtype=np.int32)
+
+    min_child = max(2, min(10, len(X_train) // 5))
+    clf = LGBMClassifier(
+        max_depth=4,
+        reg_lambda=5.0,
+        num_leaves=15,
+        learning_rate=0.05,
+        n_estimators=120,
+        min_child_samples=min_child,
+        random_state=random_state,
+        verbose=-1,
+    )
+    clf.fit(X_train, y_train)
+
+    val_probs = clf.predict_proba(X_val)[:, 1]
+    val_loss = float(log_loss(y_val, val_probs, labels=[0, 1]))
+    auc_val: float | None = None
+    if len(set(y_val.tolist())) == 2:
+        auc_val = float(round(roc_auc_score(y_val, val_probs), 4))
+
+    metrics: dict[str, Any] = {
+        "auc": auc_val,
+        "logLoss": round(val_loss, 4),
+        "trainMatches": len(train_records),
+        "valMatches": len(val_records),
+        "trainSamples": int(len(X_train)),
+        "valSamples": int(len(X_val)),
+    }
+
+    target_path = Path(output_path) if output_path is not None else _default_model_path()
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    bundle = {
+        "model": clf,
+        "stats_store": stats_store.to_dict(),
+        "feature_names": list(FEATURE_NAMES),
+        "metrics": metrics,
+    }
+    with target_path.open("wb") as f:
+        pickle.dump(bundle, f)
+
+    return {**metrics, "modelPath": str(target_path)}
+
+
+def _predict_blue_probs(states: list[dict[str, Any]], model: Any | None) -> list[float]:
+    if not states:
+        return []
+    if model is None:
+        return [heuristic_blue_win_prob(s) for s in states]
+    mat = np.vstack([state_to_feature_vector(s) for s in states])
+    probs = model.predict_proba(mat)[:, 1]
+    return [float(max(0.001, min(0.999, p))) for p in probs]
+
+
+def _event_label(ev: dict[str, Any]) -> str:
+    ev_type = ev.get("type")
+    if ev_type == "CHAMPION_KILL":
+        return "Kill Trade"
+    if ev_type == "ELITE_MONSTER_KILL":
+        monster = str(ev.get("monsterType") or "OBJECTIVE").upper()
+        mapping = {
+            "BARON_NASHOR": "Baron Nashor",
+            "DRAGON": "Dragon",
+            "RIFTHERALD": "Rift Herald",
+            "HORDE": "Void Grubs",
+        }
+        return mapping.get(monster, monster.title())
+    if ev_type == "BUILDING_KILL":
+        return "Inhibitor" if str(ev.get("buildingType") or "").upper() == "INHIBITOR_BUILDING" else "Tower"
+    return str(ev_type or "Event")
+
+
+def analyze_match_review(
+    match: Match,
+    participants: list[MatchParticipant],
+    timeline: MatchTimeline | None,
+    focus_puuid: str | None = None,
+    model_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Generate `analytics` section for `GET /matches/{matchId}/review` matching OpenAPI schema."""
+    bundle = load_win_model(model_path=model_path)
+    model = bundle["model"] if bundle else None
+    model_source = "lightgbm" if bundle else "heuristic"
+    model_metrics = bundle.get("metrics") if bundle else None
+    stats_store = (
+        MatchupStatsStore.from_dict(bundle["stats_store"])
+        if bundle and isinstance(bundle.get("stats_store"), dict)
+        else MatchupStatsStore()
+    )
+
+    initial_wr, lane_matchups = stats_store.compute_initial_win_rate(participants)
+    focus_player = next((p for p in participants if focus_puuid and p.puuid == focus_puuid), None)
+    focus_team = focus_player.team_id if focus_player is not None else 100
+
+    def _to_focus_prob(blue_prob_0_1: float) -> float:
+        p = blue_prob_0_1 if focus_team == 100 else (1.0 - blue_prob_0_1)
+        return round(p * 100.0, 1)
+
+    if timeline is None or not (timeline.frames_jsonb or []):
+        init_blue_pct = round(initial_wr * 100.0, 1)
+        init_focus_pct = _to_focus_prob(initial_wr)
+        return {
+            "modelSource": model_source,
+            "modelMetrics": model_metrics,
+            "initialBlueWinRate": init_blue_pct,
+            "laneMatchups": lane_matchups,
+            "winProbabilityFrames": [
+                {
+                    "minute": 0,
+                    "blueWinProb": init_blue_pct,
+                    "focusWinProb": init_focus_pct,
+                    "focusImpactDelta": 0.0,
+                    "focusImpactCumulative": 0.0,
+                }
+            ],
+            "eventTimeline": [],
+            "highlights": [],
+            "playerContributions": [
+                {
+                    "puuid": p.puuid,
+                    "riotId": f"{p.riot_id_name}#{p.riot_id_tagline}" if p.riot_id_name and p.riot_id_tagline else p.riot_id_name,
+                    "teamId": p.team_id,
+                    "teamPosition": p.team_position,
+                    "championId": p.champion_id,
+                    "isFocus": bool(focus_puuid and p.puuid == focus_puuid),
+                    "totalImpact": 0.0,
+                    "combatImpact": 0.0,
+                    "objectiveImpact": 0.0,
+                    "laningImpact": 0.0,
+                }
+                for p in participants
+            ],
+        }
+
+    frame_rows = extract_match_frames_dataset(match, participants, timeline, stats_store, leave_one_out=False)
+    frame_probs = _predict_blue_probs([r["state"] for r in frame_rows], model)
+
+    win_prob_frames: list[dict[str, Any]] = []
+    prev_focus_prob = _to_focus_prob(initial_wr)
+    cum_impact = 0.0
+    for row, blue_p in zip(frame_rows, frame_probs):
+        blue_pct = round(blue_p * 100.0, 1)
+        focus_pct = _to_focus_prob(blue_p)
+        delta = round(focus_pct - prev_focus_prob, 1) if row["minute"] > 0 else 0.0
+        cum_impact = round(focus_pct - _to_focus_prob(initial_wr), 1)
+        win_prob_frames.append(
+            {
+                "minute": row["minute"],
+                "blueWinProb": blue_pct,
+                "focusWinProb": focus_pct,
+                "focusImpactDelta": delta,
+                "focusImpactCumulative": cum_impact,
+            }
+        )
+        prev_focus_prob = focus_pct
+
+    # Accurate participant lookup by 1..10 id (via timeline puuid or canonical role order)
+    pid_to_participant: dict[int, MatchParticipant] = resolve_participant_id_map(participants, timeline=timeline)
+    pid_team = _participant_team_map(participants, timeline=timeline)
+
+    # Impact buckets per puuid
+    combat_by_puuid: dict[str, float] = defaultdict(float)
+    obj_by_puuid: dict[str, float] = defaultdict(float)
+    laning_by_puuid: dict[str, float] = defaultdict(float)
+
+    events_sorted = sorted(list(timeline.events_jsonb or []), key=lambda e: int(e.get("timestampMs") or 0))
+    relevant_indices = [idx for idx, ev in enumerate(events_sorted) if ev.get("type") in _HIGHLIGHT_EVENT_TYPES]
+
+    before_states: list[dict[str, Any]] = []
+    after_states: list[dict[str, Any]] = []
+    for idx in relevant_indices:
+        ev = events_sorted[idx]
+        ts_ms = int(ev.get("timestampMs") or 0)
+        swing = _estimate_event_gold_swing(ev, pid_team)
+        before_states.append(
+            interpolate_state_at_timestamp(
+                frame_rows,
+                events_sorted,
+                participants,
+                stats_store,
+                initial_wr,
+                ts_ms,
+                idx - 1,
+                gold_offset=-0.5 * swing,
+                timeline=timeline,
+            )
+        )
+        after_states.append(
+            interpolate_state_at_timestamp(
+                frame_rows,
+                events_sorted,
+                participants,
+                stats_store,
+                initial_wr,
+                ts_ms,
+                idx,
+                gold_offset=0.5 * swing,
+                timeline=timeline,
+            )
+        )
+
+    before_probs = _predict_blue_probs(before_states, model)
+    event_probs = _predict_blue_probs(after_states, model)
+
+    event_timeline: list[dict[str, Any]] = []
+
+    for seq, (ev_idx, blue_before, blue_p) in enumerate(zip(relevant_indices, before_probs, event_probs), start=1):
+        ev = events_sorted[ev_idx]
+        ts_ms = int(ev.get("timestampMs") or 0)
+        minute = int(ts_ms // 60000)
+        blue_pct = round(blue_p * 100.0, 1)
+        focus_before = _to_focus_prob(blue_before)
+        focus_pct = _to_focus_prob(blue_p)
+        prob_delta = round(focus_pct - focus_before, 1)
+
+        killer_id = ev.get("killerId")
+        victim_id = ev.get("victimId")
+        assist_ids = [int(a) for a in (ev.get("assistingParticipantIds") or [])]
+
+        killer_p = pid_to_participant.get(int(killer_id)) if killer_id is not None else None
+        victim_p = pid_to_participant.get(int(victim_id)) if victim_id is not None else None
+        assist_champs = [
+            pid_to_participant[aid].champion_id
+            for aid in assist_ids
+            if aid in pid_to_participant
+        ]
+
+        killer_team: int | None = ev.get("killerTeamId")
+        if killer_team is None and killer_p is not None:
+            killer_team = killer_p.team_id
+        elif killer_team is None and ev.get("type") == "BUILDING_KILL" and ev.get("teamId") in {100, 200}:
+            killer_team = 200 if ev["teamId"] == 100 else 100
+
+        pt_id = f"pt-{seq}-{ts_ms}"
+        pos = ev.get("position")
+        ev_entry: dict[str, Any] = {
+            "id": pt_id,
+            "timestampMs": ts_ms,
+            "minute": minute,
+            "kind": ev.get("type"),
+            "blueWinProb": blue_pct,
+            "focusWinProb": focus_pct,
+            "probDelta": prob_delta,
+            "focusImpactDelta": prob_delta,
+            "focusImpactCumulative": round(focus_pct - _to_focus_prob(initial_wr), 1),
+            "killerTeamId": killer_team,
+            "killerChampionId": killer_p.champion_id if killer_p else None,
+            "victimChampionId": victim_p.champion_id if victim_p else None,
+            "assistChampionIds": assist_champs,
+            "position": pos if isinstance(pos, dict) else None,
+        }
+        event_timeline.append(ev_entry)
+
+        # Allocate WPA% swing relative to the acting team
+        team_signed_delta = (
+            prob_delta if (killer_team == focus_team) else (-prob_delta if killer_team in {100, 200} else 0.0)
+        )
+        if ev.get("type") == "CHAMPION_KILL":
+            if killer_p is not None:
+                share = 0.7 if assist_ids else 1.0
+                combat_by_puuid[killer_p.puuid] += team_signed_delta * share
+            if assist_ids:
+                per_assist = (team_signed_delta * 0.3) / len(assist_ids)
+                for aid in assist_ids:
+                    ap = pid_to_participant.get(aid)
+                    if ap is not None:
+                        combat_by_puuid[ap.puuid] += per_assist
+            if victim_p is not None:
+                combat_by_puuid[victim_p.puuid] -= abs(team_signed_delta) * 0.5
+        elif ev.get("type") in {"ELITE_MONSTER_KILL", "BUILDING_KILL"}:
+            team_members = [p for p in participants if p.team_id == killer_team]
+            if killer_p is not None and killer_p in team_members:
+                obj_by_puuid[killer_p.puuid] += team_signed_delta * 0.5
+                others = [p for p in team_members if p.puuid != killer_p.puuid]
+                if others:
+                    per_other = (team_signed_delta * 0.5) / len(others)
+                    for op in others:
+                        obj_by_puuid[op.puuid] += per_other
+            elif team_members:
+                per_member = team_signed_delta / len(team_members)
+                for tm in team_members:
+                    obj_by_puuid[tm.puuid] += per_member
+
+    # Estimate laningImpact from @15m (or nearest frame) gold/cs advantage vs lane opponent
+    early_row = min(frame_rows, key=lambda r: abs(r["minute"] - 15))
+    early_pframes = (
+        next(
+            (
+                f.get("participants") or {}
+                for f in (timeline.frames_jsonb or [])
+                if int(f.get("minute") or 0) == early_row["minute"]
+            ),
+            {},
+        )
+    )
+    gold_by_pid = {int(k): int(v.get("gold") or 0) for k, v in early_pframes.items()}
+    for pid, p in pid_to_participant.items():
+        opp_pid = pid + 5 if pid <= 5 else pid - 5
+        if pid in gold_by_pid and opp_pid in gold_by_pid:
+            laning_by_puuid[p.puuid] = round((gold_by_pid[pid] - gold_by_pid[opp_pid]) / 300.0, 2)
+        else:
+            # Fallback using direct gold advantage over lane counterpart
+            opp_p = pid_to_participant.get(opp_pid)
+            opp_gold = opp_p.gold_earned if opp_p is not None else 11000
+            laning_by_puuid[p.puuid] = round((p.gold_earned - opp_gold) / 1000.0, 2)
+
+    highlights_raw = sorted(
+        zip(event_timeline, [events_sorted[i] for i in relevant_indices]),
+        key=lambda pair: abs(pair[0]["probDelta"]),
+        reverse=True,
+    )[:5]
+    highlights = [
+        {
+            "pointId": ev_out["id"],
+            "timestampMs": ev_out["timestampMs"],
+            "kind": ev_out["kind"],
+            "label": _event_label(raw_ev),
+            "probDelta": ev_out["probDelta"],
+            "focusWinProb": ev_out["focusWinProb"],
+        }
+        for ev_out, raw_ev in highlights_raw
+    ]
+
+    player_contributions: list[dict[str, Any]] = []
+    for p in participants:
+        c_imp = round(combat_by_puuid.get(p.puuid, 0.0), 2)
+        o_imp = round(obj_by_puuid.get(p.puuid, 0.0), 2)
+        l_imp = round(laning_by_puuid.get(p.puuid, 0.0), 2)
+        total = round(c_imp + o_imp + l_imp, 2)
+        riot_id = f"{p.riot_id_name}#{p.riot_id_tagline}" if p.riot_id_name and p.riot_id_tagline else p.riot_id_name
+        player_contributions.append(
+            {
+                "puuid": p.puuid,
+                "riotId": riot_id,
+                "teamId": p.team_id,
+                "teamPosition": p.team_position,
+                "championId": p.champion_id,
+                "isFocus": bool(focus_puuid and p.puuid == focus_puuid),
+                "totalImpact": total,
+                "combatImpact": c_imp,
+                "objectiveImpact": o_imp,
+                "laningImpact": l_imp,
+            }
+        )
+
+    return {
+        "modelSource": model_source,
+        "modelMetrics": model_metrics,
+        "initialBlueWinRate": round(initial_wr * 100.0, 1),
+        "laneMatchups": lane_matchups,
+        "winProbabilityFrames": win_prob_frames,
+        "eventTimeline": event_timeline,
+        "highlights": highlights,
+        "playerContributions": player_contributions,
+    }
