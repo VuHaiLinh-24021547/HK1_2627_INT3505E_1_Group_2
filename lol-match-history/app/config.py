@@ -1,17 +1,32 @@
 """Application configuration for Dev (Postgres+Redis), DevLite (SQLite+FakeRedis), Test, and Prod."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 INSTANCE_DIR = BASE_DIR / "instance"
 
+load_dotenv(BASE_DIR / ".env")
+
 DEFAULT_SCOPES = ["players:read", "players:sync", "matches:read", "static:read"]
 
 
+def _load_oauth_clients(raw: str | None) -> dict[str, dict]:
+    """Parse JSON OAUTH_CLIENTS từ biến môi trường; trả về {} nếu chưa cấu hình."""
+    if not raw or not raw.strip():
+        return {}
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError("OAUTH_CLIENTS must be a JSON object mapping client_id to {secret, scopes}.")
+    return parsed
+
+
 class Config:
-    SECRET_KEY = os.getenv("SECRET_KEY", "When_you_see_it")
+    SECRET_KEY = os.getenv("SECRET_KEY")
     JSON_SORT_KEYS = False
     API_VERSION = "1.0.0"
     PROBLEM_TYPE_BASE = os.getenv("PROBLEM_TYPE_BASE", "https://lol-match-history.local/errors/")
@@ -42,11 +57,7 @@ class Config:
     JWT_PRIVATE_KEY_PEM = os.getenv("JWT_PRIVATE_KEY_PEM", "")
     JWT_PUBLIC_KEY_PEM = os.getenv("JWT_PUBLIC_KEY_PEM", "")
 
-    OAUTH_CLIENTS = {
-        "demo-client": {"secret": "demo-secret", "scopes": DEFAULT_SCOPES},
-        "other-client": {"secret": "other-secret", "scopes": DEFAULT_SCOPES},
-        "readonly-client": {"secret": "readonly-secret", "scopes": ["matches:read"]},
-    }
+    OAUTH_CLIENTS = _load_oauth_clients(os.getenv("OAUTH_CLIENTS"))
 
 
 class DevConfig(Config):
@@ -64,10 +75,16 @@ class DevLiteConfig(Config):
 
 class TestConfig(Config):
     TESTING = True
+    SECRET_KEY = os.getenv("SECRET_KEY") or "test-secret-key"
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     USE_FAKE_REDIS = True
     SYNC_MODE = "inline"
     ENABLE_DEV_OAUTH = True
+    OAUTH_CLIENTS = {
+        "demo-client": {"secret": "demo-secret", "scopes": DEFAULT_SCOPES},
+        "other-client": {"secret": "other-secret", "scopes": DEFAULT_SCOPES},
+        "readonly-client": {"secret": "readonly-secret", "scopes": ["matches:read"]},
+    }
 
 
 class ProdConfig(Config):

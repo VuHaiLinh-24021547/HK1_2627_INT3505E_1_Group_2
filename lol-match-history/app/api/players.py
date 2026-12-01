@@ -17,6 +17,7 @@ from .pagination import decode_cursor, encode_cursor
 
 
 class MatchListQuery(BaseModel):
+    # Chặn param lạ để trả 400 UNSUPPORTED_QUERY_PARAMETER thay vì âm thầm bỏ qua.
     model_config = ConfigDict(extra="forbid")
     cursor: str | None = Field(default=None, max_length=512)
     limit: int = Field(default=20, ge=1, le=50)
@@ -32,6 +33,7 @@ def _format_riot_id(name: str | None, tag: str | None) -> str | None:
 
 
 def _extract_keystone(runes: dict | list | None) -> int | None:
+    """Lấy ID ngọc siêu cấp từ cấu trúc rút gọn hoặc cấu trúc Riot Match-V5."""
     if not isinstance(runes, dict):
         return None
     if "keystoneId" in runes and runes["keystoneId"] is not None:
@@ -49,10 +51,12 @@ def _extract_keystone(runes: dict | list | None) -> int | None:
 @api_v1.get("/players/<puuid>/matches")
 @require_scopes("matches:read")
 def list_player_matches(puuid: str):
+    """Trả về lịch sử đấu phân trang cursor, lọc và thống kê tổng hợp của người chơi."""
     player = db.session.get(Player, puuid)
     if player is None:
         raise ApiError(404, "PLAYER_NOT_FOUND", f"Player '{puuid}' does not exist.")
 
+    # Từ chối query param truyền lặp lại (VD: ?limit=5&limit=10)
     args: dict[str, str] = {}
     for key in request.args:
         vals = request.args.getlist(key)
@@ -73,12 +77,14 @@ def list_player_matches(puuid: str):
             ) from None
         raise ApiError(400, "INVALID_QUERY_PARAMETER", "One or more query parameters are invalid.", errors=errs) from None
 
+    # Bộ lọc chung dùng cho cả summary và truy vấn phân trang
     filters = [MatchParticipant.puuid == puuid]
     if q.queueId is not None:
         filters.append(Match.queue_id == q.queueId)
     if q.championId is not None:
         filters.append(MatchParticipant.champion_id == q.championId)
 
+    # Tính summary trên toàn bộ trận khớp bộ lọc (không phụ thuộc cursor/limit)
     summary_stmt = (
         select(
             func.count(MatchParticipant.match_id),
@@ -110,6 +116,7 @@ def list_player_matches(puuid: str):
         "avgCsPerMin": round(cs / (dur / 60), 2) if dur else 0.0,
     }
 
+    # Giải mã keyset cursor (ký HMAC) để seek tiếp mà không bị lệch trang khi có trận mới
     secret = current_app.config["SECRET_KEY"]
     page_filters = list(filters)
     if q.cursor:
@@ -124,6 +131,7 @@ def list_player_matches(puuid: str):
             )
         )
 
+    # Lấy limit + 1 dòng để biết còn trang sau hay không mà không cần COUNT(*)
     page_stmt = (
         select(MatchParticipant, Match)
         .join(Match, MatchParticipant.match_id == Match.match_id)
@@ -135,6 +143,7 @@ def list_player_matches(puuid: str):
     has_more = len(rows) > q.limit
     rows = rows[: q.limit]
 
+    # Batch-load 10 người chơi cho tất cả trận trên trang hiện tại (tránh N+1 query)
     match_ids = [m.match_id for _, m in rows]
     participants_by_match: dict[str, list[dict]] = defaultdict(list)
     if match_ids:

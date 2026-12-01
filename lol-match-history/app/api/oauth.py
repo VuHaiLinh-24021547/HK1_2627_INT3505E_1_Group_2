@@ -34,19 +34,17 @@ def _ensure_dev_oauth_enabled() -> None:
 
 
 def _parse_oauth_payload() -> dict:
-    if request.is_json:
-        data = request.get_json(silent=True)
-        if not isinstance(data, dict):
-            raise ApiError(400, "MALFORMED_JSON", "Request body is not a valid JSON object.", error="invalid_request")
-        return data
-    if request.mimetype == "application/x-www-form-urlencoded":
-        return request.form.to_dict()
-    raise ApiError(
-        415,
-        "UNSUPPORTED_MEDIA_TYPE",
-        "Use application/x-www-form-urlencoded or application/json.",
-        error="invalid_request",
-    )
+    if not request.is_json:
+        raise ApiError(
+            415,
+            "UNSUPPORTED_MEDIA_TYPE",
+            "Content-Type must be application/json.",
+            error="invalid_request",
+        )
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ApiError(400, "MALFORMED_JSON", "Request body is not a valid JSON object.", error="invalid_request")
+    return data
 
 
 def _authenticate_oauth_client(body_client_id: str | None, body_secret: str | None) -> tuple[str, dict]:

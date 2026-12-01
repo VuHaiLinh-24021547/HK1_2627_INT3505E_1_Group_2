@@ -29,6 +29,8 @@ def create_app(config_name: str | None = None) -> Flask:
     env_name = (config_name or os.getenv("APP_ENV") or "devlite").strip().lower()
     cfg_cls = CONFIG_MAP.get(env_name, DevLiteConfig)
     app.config.from_object(cfg_cls)
+    if not app.config.get("SECRET_KEY"):
+        raise RuntimeError("SECRET_KEY is not set. Please configure it in .env or environment variables.")
     app.json.sort_keys = False
     app.json.ensure_ascii = False
 

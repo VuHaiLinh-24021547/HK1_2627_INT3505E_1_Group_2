@@ -68,15 +68,23 @@ def test_oauth_tokens_and_revocations(app, client, seeded_db):
     token = r_tok.get_json()["access_token"]
     assert token
 
-    # Form-urlencoded + HTTP Basic Auth
+    # JSON + HTTP Basic Auth
     basic = base64.b64encode(b"demo-client:demo-secret").decode()
-    r_form = client.post(
+    r_basic = client.post(
         "/api/v1/oauth/tokens",
-        data={"grant_type": "client_credentials", "scope": "matches:read"},
+        json={"grant_type": "client_credentials", "scope": "matches:read"},
         headers={"Authorization": f"Basic {basic}"},
     )
-    assert r_form.status_code == 200
-    assert r_form.get_json()["scope"] == "matches:read"
+    assert r_basic.status_code == 200
+    assert r_basic.get_json()["scope"] == "matches:read"
+
+    # Form-urlencoded is rejected with 415
+    r_form = client.post(
+        "/api/v1/oauth/tokens",
+        data={"grant_type": "client_credentials"},
+        headers={"Authorization": f"Basic {basic}"},
+    )
+    assert r_form.status_code == 415
 
     # Unsupported grant_type -> 400
     r_grant = client.post(
