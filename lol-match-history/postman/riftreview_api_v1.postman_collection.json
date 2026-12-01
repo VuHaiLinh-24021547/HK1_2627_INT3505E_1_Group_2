@@ -1,0 +1,574 @@
+{
+  "info": {
+    "_postman_id": "a7f2c910-4b8d-4f6a-9d1e-202612010001",
+    "name": "RiftReview — LoL Match History & Analytics API v1 (All Endpoints)",
+    "description": "Postman Collection v2.1 bao phủ đầy đủ tất cả endpoint của RiftReview API (/api/v1): Health, OpenAPI/Swagger UI, OAuth 2.0 JWT RS256, Tra cứu Player, Đồng bộ bất đồng bộ (Create / Idempotency Replay / Cooldown 429 / Status), Lịch sử đấu Cursor Pagination, Phân tích hậu trận Match Review (Timeline + LightGBM), Static Catalogs (List / Detail / 304 ETag) và Thu hồi Token.\n\nHướng dẫn nhanh:\n1. Chạy `flask --app \"app:create_app('devlite')\" db upgrade && flask --app \"app:create_app('devlite')\" seed-demo`\n2. Chạy server: `flask --app \"app:create_app('devlite')\" run --debug`\n3. Điền `clientSecret` của `demo-client` từ file `.env` vào biến collection `clientSecret`, sau đó Run Collection.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:5000", "type": "string" },
+    { "key": "clientId", "value": "demo-client", "type": "string" },
+    { "key": "clientSecret", "value": "<paste-demo-client-secret-from-.env>", "type": "string" },
+    { "key": "accessToken", "value": "", "type": "string" },
+    { "key": "region", "value": "vn2", "type": "string" },
+    { "key": "gameName", "value": "Player1", "type": "string" },
+    { "key": "tagLine", "value": "VN2", "type": "string" },
+    { "key": "puuid", "value": "demo-puuid-player1-vn2-00000000000000000000000000000000000000000001", "type": "string" },
+    { "key": "jobId", "value": "", "type": "string" },
+    { "key": "idempotencyKey", "value": "", "type": "string" },
+    { "key": "nextCursor", "value": "", "type": "string" },
+    { "key": "matchId", "value": "", "type": "string" },
+    { "key": "patch", "value": "latest", "type": "string" },
+    { "key": "etag", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "01. Health Check",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Health payload reports ok', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.status).to.eql('ok');",
+              "  pm.expect(pm.response.headers.has('X-Trace-Id')).to.be.true;",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "health"]
+        }
+      }
+    },
+    {
+      "name": "02. Get OpenAPI Specification (YAML)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Returns OpenAPI 3.0.3 YAML', () => {",
+              "  pm.expect(pm.response.text()).to.include('openapi: 3.0.3');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/openapi.yaml",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "openapi.yaml"]
+        }
+      }
+    },
+    {
+      "name": "03. Get Swagger UI",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Returns Swagger UI HTML', () => {",
+              "  pm.expect(pm.response.text()).to.include('swagger-ui');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/docs/",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "docs", ""]
+        }
+      }
+    },
+    {
+      "name": "04. Issue JWT Token (OAuth 2.0 Client Credentials)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Returns Bearer access_token with no-store header', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.token_type).to.eql('Bearer');",
+              "  pm.expect(body.access_token).to.be.a('string').and.not.empty;",
+              "  pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store');",
+              "  pm.collectionVariables.set('accessToken', body.access_token);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"grant_type\": \"client_credentials\",\n  \"client_id\": \"{{clientId}}\",\n  \"client_secret\": \"{{clientSecret}}\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/oauth/tokens",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "oauth", "tokens"]
+        }
+      }
+    },
+    {
+      "name": "05. Lookup Player by Riot ID",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Returns puuid and sync cooldown metadata', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.puuid).to.be.a('string').and.not.empty;",
+              "  pm.expect(body).to.have.property('canSync');",
+              "  pm.expect(body).to.have.property('cooldownRemainingSec');",
+              "  pm.collectionVariables.set('puuid', body.puuid);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/regions/{{region}}/players/{{gameName}}/{{tagLine}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "regions", "{{region}}", "players", "{{gameName}}", "{{tagLine}}"]
+        }
+      }
+    },
+    {
+      "name": "06. Create Sync Job (202 Accepted)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const uuid = pm.variables.replaceIn('{{$guid}}');",
+              "pm.collectionVariables.set('idempotencyKey', uuid);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 202 Accepted', () => pm.response.to.have.status(202));",
+              "pm.test('Returns jobId and Location header', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.jobId).to.be.a('string').and.not.empty;",
+              "  pm.expect(pm.response.headers.get('Location')).to.include('/api/v1/sync-jobs/');",
+              "  pm.collectionVariables.set('jobId', body.jobId);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"region\": \"{{region}}\",\n  \"count\": 5\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/players/{{puuid}}/sync-jobs",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "players", "{{puuid}}", "sync-jobs"]
+        }
+      }
+    },
+    {
+      "name": "07. Sync Job — Idempotency Replay (202 Replayed)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Replays 202 Accepted with same jobId', () => {",
+              "  pm.response.to.have.status(202);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.jobId).to.eql(pm.collectionVariables.get('jobId'));",
+              "  pm.expect(pm.response.headers.get('Idempotent-Replayed')).to.eql('true');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"region\": \"{{region}}\",\n  \"count\": 5\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/players/{{puuid}}/sync-jobs",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "players", "{{puuid}}", "sync-jobs"]
+        }
+      }
+    },
+    {
+      "name": "08. Sync Job — Cooldown Active (429 RFC 9457)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Returns 429 Too Many Requests with RFC 9457 Problem Details', () => {",
+              "  pm.response.to.have.status(429);",
+              "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+              "  pm.expect(pm.response.headers.has('Retry-After')).to.be.true;",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.code).to.eql('SYNC_COOLDOWN_ACTIVE');",
+              "  pm.expect(body.retryAfterSeconds).to.be.above(0);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"region\": \"{{region}}\",\n  \"count\": 5\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/players/{{puuid}}/sync-jobs",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "players", "{{puuid}}", "sync-jobs"]
+        }
+      }
+    },
+    {
+      "name": "09. Get Sync Job Status",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Returns job status owned by current client', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.jobId).to.eql(pm.collectionVariables.get('jobId'));",
+              "  pm.expect(['queued', 'started', 'finished', 'failed']).to.include(body.status);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/sync-jobs/{{jobId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "sync-jobs", "{{jobId}}"]
+        }
+      }
+    },
+    {
+      "name": "10. List Player Matches — Page 1 (limit=5)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Returns 5 matches, summary, and nextCursor', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.data).to.be.an('array').with.lengthOf(5);",
+              "  pm.expect(body.summary).to.have.all.keys('games', 'wins', 'losses', 'winRate', 'avgKda', 'avgCsPerMin');",
+              "  pm.expect(body.pagination.hasMore).to.be.true;",
+              "  pm.expect(body.pagination.nextCursor).to.be.a('string').and.not.empty;",
+              "  pm.collectionVariables.set('nextCursor', body.pagination.nextCursor);",
+              "  pm.collectionVariables.set('matchId', body.data[0].matchId);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/players/{{puuid}}/matches?limit=5",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "players", "{{puuid}}", "matches"],
+          "query": [
+            { "key": "limit", "value": "5" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "11. List Player Matches — Page 2 (Cursor Pagination)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Returns next page without overlapping matchId', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.data).to.be.an('array').that.is.not.empty;",
+              "  const page1First = pm.collectionVariables.get('matchId');",
+              "  const ids = body.data.map(m => m.matchId);",
+              "  pm.expect(ids).to.not.include(page1First);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/players/{{puuid}}/matches?limit=5&cursor={{nextCursor}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "players", "{{puuid}}", "matches"],
+          "query": [
+            { "key": "limit", "value": "5" },
+            { "key": "cursor", "value": "{{nextCursor}}" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "12. Get Match Review (Scoreboard + Timeline + ML Analytics)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Returns 2 teams, 10 participants, timeline, and analytics', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.matchId).to.eql(pm.collectionVariables.get('matchId'));",
+              "  pm.expect(body.teams).to.have.lengthOf(2);",
+              "  pm.expect(body.participants).to.have.lengthOf(10);",
+              "  pm.expect(body.timeline).to.be.an('object');",
+              "  pm.expect(body.analytics).to.be.an('object');",
+              "  pm.expect(body.analytics.winProbabilityFrames).to.be.an('array').that.is.not.empty;",
+              "  pm.expect(body.analytics.playerContributions).to.have.lengthOf(10);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/matches/{{matchId}}/review?focusPuuid={{puuid}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "matches", "{{matchId}}", "review"],
+          "query": [
+            { "key": "focusPuuid", "value": "{{puuid}}" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "13. List Static Catalogs (Patches + Cursor)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Returns static catalog patches list and pagination', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.data).to.be.an('array').that.is.not.empty;",
+              "  pm.expect(body.data[0]).to.have.all.keys('patch', 'lang', 'syncedAt', 'counts');",
+              "  pm.expect(body.pagination).to.have.all.keys('limit', 'nextCursor', 'hasMore');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/static-catalogs?limit=10&lang=vi_VN",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "static-catalogs"],
+          "query": [
+            { "key": "limit", "value": "10" },
+            { "key": "lang", "value": "vi_VN" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "14. Get Static Catalog by Patch (200 + ETag)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Returns champions, items, runes, spells and ETag', () => {",
+              "  const body = pm.response.json();",
+              "  pm.expect(body).to.have.property('champions');",
+              "  pm.expect(body).to.have.property('items');",
+              "  pm.expect(body).to.have.property('runes');",
+              "  pm.expect(body).to.have.property('spells');",
+              "  const etag = pm.response.headers.get('ETag');",
+              "  pm.expect(etag).to.be.a('string').and.not.empty;",
+              "  pm.collectionVariables.set('etag', etag);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/static-catalogs/{{patch}}?lang=vi_VN",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "static-catalogs", "{{patch}}"],
+          "query": [
+            { "key": "lang", "value": "vi_VN" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "15. Get Static Catalog — Conditional Cache (304 Not Modified)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 304 Not Modified when ETag matches', () => {",
+              "  pm.response.to.have.status(304);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "If-None-Match", "value": "{{etag}}" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/static-catalogs/{{patch}}?lang=vi_VN",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "static-catalogs", "{{patch}}"],
+          "query": [
+            { "key": "lang", "value": "vi_VN" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "16. Revoke JWT Token (RFC 7009)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200 OK and token is revoked', () => {",
+              "  pm.response.to.have.status(200);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.revoked).to.be.true;",
+              "  pm.expect(body.jti).to.be.a('string').and.not.empty;",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"token\": \"{{accessToken}}\",\n  \"client_id\": \"{{clientId}}\",\n  \"client_secret\": \"{{clientSecret}}\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/oauth/revocations",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "oauth", "revocations"]
+        }
+      }
+    }
+  ]
+}
