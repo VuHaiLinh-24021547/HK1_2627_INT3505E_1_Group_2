@@ -86,7 +86,8 @@ class DevLiteConfig(Config):
 
 class TestConfig(Config):
     TESTING = True
-    SECRET_KEY = os.getenv("SECRET_KEY") or "test-secret-key"
+    SECRET_KEY = "test-secret-key"
+    RIOT_API_KEY = ""
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     USE_FAKE_REDIS = True
     SYNC_MODE = "inline"

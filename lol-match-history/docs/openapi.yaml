@@ -62,7 +62,9 @@ paths:
     post:
       tags: [OAuth]
       summary: Cấp JWT Access Token (OAuth 2.0 Client Credentials)
-      description: Chỉ bật ở môi trường Dev/DevLite/Test. Ở Production trả `404` và xác thực qua IdP `JWT_JWKS_URL`.
+      description: |
+        Chỉ bật ở môi trường Dev/DevLite/Test (đọc danh sách client từ biến môi trường `OAUTH_CLIENTS` trong `.env`) và chỉ nhận `Content-Type: application/json`.
+        Ở Production trả `404` (`OAUTH_ENDPOINT_DISABLED`) và xác thực qua IdP `JWT_JWKS_URL`.
       operationId: createOAuthToken
       security: []
       requestBody:
@@ -93,6 +95,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/UnauthorizedBasic"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
@@ -102,6 +106,7 @@ paths:
     post:
       tags: [OAuth]
       summary: Thu hồi Access Token theo jti (RFC 7009)
+      description: "Chỉ bật ở môi trường Dev/DevLite/Test và chỉ nhận `Content-Type: application/json`. Ở Production trả `404`."
       operationId: revokeOAuthToken
       security: []
       requestBody:
@@ -120,8 +125,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RevocationResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/UnauthorizedBasic"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
@@ -379,6 +388,7 @@ paths:
           description: PUUID của người chơi cần highlight góc nhìn & tính đóng góp trọng tâm
           schema:
             type: string
+            minLength: 1
             maxLength: 78
       responses:
         "200":
@@ -821,7 +831,7 @@ components:
           example: demo-client
         client_secret:
           type: string
-          example: demo-secret
+          example: "<client-secret-from-.env>"
         scope:
           type: string
           nullable: true
