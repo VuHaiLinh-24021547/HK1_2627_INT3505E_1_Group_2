@@ -74,11 +74,6 @@
     ![missing_token](/SOA4/img/swagger_ui/get/swagger_get_401_1.png)
     ![missing_token](/SOA4/img/swagger_ui/get/swagger_get_401_2.png)
 
-* **GET with id**
-    * Success
-
-    * Missing token
-    
 * **POST**
     * Success
     ![success](/SOA4/img/swagger_ui/post/swagger_post_201_1.png)

@@ -63,8 +63,10 @@ def create_app(config_name: str | None = None) -> Flask:
 
     from .api import register_blueprints
     from .api.errors import register_error_handlers
+    from .cli import register_cli
 
     register_blueprints(app)
     register_error_handlers(app)
+    register_cli(app)
 
     return app

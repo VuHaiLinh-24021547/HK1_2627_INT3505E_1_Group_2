@@ -10,6 +10,7 @@ from sqlalchemy import and_, case, func, or_, select
 
 from ..extensions import db
 from ..models import Match, MatchParticipant, Player
+from ..services.player_service import get_player_by_riot_id
 from . import api_v1
 from .auth import require_scopes
 from .errors import ApiError, pydantic_errors
@@ -46,6 +47,13 @@ def _extract_keystone(runes: dict | list | None) -> int | None:
             if perk is not None:
                 return int(perk)
     return None
+
+
+@api_v1.get("/regions/<region>/players/<game_name>/<tag_line>")
+@require_scopes("players:read")
+def get_player_profile(region: str, game_name: str, tag_line: str):
+    profile = get_player_by_riot_id(region, game_name, tag_line)
+    return jsonify(profile), 200
 
 
 @api_v1.get("/players/<puuid>/matches")

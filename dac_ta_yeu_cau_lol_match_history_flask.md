@@ -287,7 +287,8 @@ flowchart LR
 | `GET /api/v1/sync-jobs/<jobId>` | `players:sync` | `200`, `401`, `403`, `404` | Xem trạng thái job (`queued`/`started`/`finished`/`failed`); kiểm tra object-level ownership (`createdBy == sub`) |
 | `GET /api/v1/players/<puuid>/matches` | `matches:read` | `200`, `400`, `401`, `403`, `404` | Danh sách trận phân trang cursor (`limit` 1–50, `cursor`, `queueId`, `championId`, `sort=-gameCreation`), kèm `summary` |
 | `GET /api/v1/matches/<matchId>/review` | `matches:read` | `200`, `400`, `401`, `403`, `404`, `502` | Bảng điểm 2 đội + 10 người + `timeline` (lazy-fetch nếu chưa có, gồm `frames`, `keyEvents`, `participantFrames`, `itemEvents`, `killEvents`) + `analytics` (LightGBM) |
-| `GET /api/v1/static-catalogs/<patch>` | `static:read` | `200`, `304`, `400`, `401`, `403`, `404` | Bản đồ ID → tên + URL ảnh CDN (`lang=vi_VN`/`en_US`, hỗ trợ `latest`), đặt `Cache-Control: public, max-age=86400` và `ETag` |
+| `GET /api/v1/static-catalogs` | `static:read` | `200`, `400`, `401`, `403` | Danh sách các bản vá catalog đã đồng bộ (phân trang cursor HMAC, lọc `lang`, sắp xếp `syncedAt`) |
+| `GET /api/v1/static-catalogs/<patch>` | `static:read` | `200`, `304`, `400`, `401`, `403`, `404`, `502` | Bản đồ ID → tên + URL ảnh CDN (`lang=vi_VN`/`en_US`, hỗ trợ `latest`), đặt `Cache-Control: public, max-age=86400` và `ETag` |
 
 ### 3.2. Chuẩn Error Response thống nhất (RFC 9457)
 Mọi lỗi (`4xx`, `5xx`) được xử lý tập trung tại `app/api/errors.py`, trả về `Content-Type: application/problem+json`, kèm `traceId` (và header `X-Trace-Id`), tuyệt đối không lộ stack trace hay câu SQL:
@@ -430,7 +431,7 @@ Mọi lỗi (`4xx`, `5xx`) được xử lý tập trung tại `app/api/errors.p
 
 | Tầng kiểm thử | Công cụ & Lệnh chạy | Tiêu chí nghiệm thu |
 | :--- | :--- | :--- |
-| **Unit & Integration** | `pytest --cov=app/services --cov=app/api --cov-fail-under=85` (mock HTTP bằng `respx`, SQLite in-memory + `fakeredis`) | **100% pass (43/43 tests)**, độ phủ `>= 85%` trên `app/services/` và `app/api/`. Bao gồm: routing, RiotClient 429/retry/token-bucket, DDragon, Review/Timeline, Auth JWT/revocation/scope/BOLA, RFC 9457, Idempotency-Key, Cursor pagination, Crawler & LightGBM |
+| **Unit & Integration** | `pytest --cov=app --cov-fail-under=85` (mock HTTP bằng `respx`, SQLite in-memory + `fakeredis`) | **100% tests pass**, độ phủ `>= 85%` trên `app/services/` và `app/api/`. Bao gồm: routing, RiotClient 429/retry/token-bucket, DDragon, Review/Timeline, Auth JWT/revocation/scope/BOLA, RFC 9457, Idempotency-Key, Cursor pagination, Crawler & LightGBM |
 | **API Contract E2E** | Postman Collection v2.1 + Newman (`bash scripts/run_newman.sh`) trên server đã `flask seed-demo` | **11/11 requests, 21/21 assertions pass** (exit code `0`), xuất JUnit report tại `reports/newman/junit-report.xml` |
 | **Load Testing** | Locust headless (`locust -f tests/load/locustfile.py --headless -u 20 -r 5 -t 15s`) với tỷ lệ ~80% đọc / 20% ghi | **SLO**: `error_rate < 1%`, `p95 < 300ms`, `p99 < 800ms` (exit code `0`) |
 | **Frontend Build** | `cd frontend && npm run build` | Biên dịch Next.js + TypeScript strict 0 lỗi |
@@ -447,13 +448,11 @@ Mọi lỗi (`4xx`, `5xx`) được xử lý tập trung tại `app/api/errors.p
 | **Tuần 14** | Hoàn thiện ML Pipeline (Crawler Bot thu thập 200+ trận thật, huấn luyện LightGBM) & Frontend Next.js + Tailwind (đồ thị Win Probability tương tác + Minimap vị trí 10 tướng) | Log crawl data + metrics LightGBM (AUC/LogLoss), màn hình giao diện thực tế chạy E2E |
 | **Tuần 15** | Kiểm thử toàn diện (Newman E2E, Locust Load Test đạt SLO), hoàn thiện tài liệu & chuẩn bị bảo vệ cuối kỳ | Báo cáo JUnit Newman, CSV/SLO Locust, bản demo hoàn chỉnh trên Docker Compose / DevLite |
 
-### 6.2. Cơ cấu phân công & Backlog đề xuất
-| Vai trò / Thành viên | Hạng mục phụ trách | Backlog / Issues chính |
+### 6.2. Cơ cấu phân công & Backlog đề xuất (Nhóm 2 thành viên)
+| Thành viên & Vai trò | Hạng mục phụ trách | Backlog / Issues chính |
 | :--- | :--- | :--- |
-| **Thành viên 1 — Backend Core & Security** | Flask Factory, OAuth 2.0/JWT RS256, RFC 9457, Idempotency-Key, OpenAPI spec | `#1` Setup project & Alembic, `#2` Auth & Error handler, `#3` OpenAPI & Swagger UI |
-| **Thành viên 2 — Riot Integration & Sync** | Routing, `RiotClient` Token Bucket + 429, `sync_service`, RQ worker, Data Dragon | `#4` Riot API client & limiter, `#5` Async sync & dedup, `#6` Data Dragon catalog |
-| **Thành viên 3 — Data & Machine Learning** | Crawler Bot (`crawl-matches`), `stats_store` (`initial_win_rate` + scaling), LightGBM & WPA% | `#7` Snowball crawler, `#8` Feature engineering & Leave-One-Match-Out, `#9` LightGBM training & evaluation |
-| **Thành viên 4 — Frontend & QA/Testing** | Next.js + Tailwind BFF UI (Graph + Minimap + Inventory), `pytest`, Postman/Newman, Locust | `#10` Next.js BFF & Match Review UI, `#11` Pytest & Newman suite, `#12` Locust load test & SLO |
+| **Vũ Hải Linh — Backend Core, Security & QA/Testing** | Flask Factory, SQLAlchemy Models & Alembic, OAuth 2.0/JWT RS256, RFC 9457, Idempotency-Key, Cursor Pagination, OpenAPI/Swagger, Next.js BFF + History UI, Newman & Locust | `#01`, `#02`, `#04`, `#05`, `#08`, `#11`, `#13`, `#14`, `#16` |
+| **Đinh Phúc Hưng — Riot Integration, ML Pipeline & Frontend** | Project Brief & `seed-demo`, Routing & `RiotClient` Token Bucket + 429, Async Sync + RQ/Thread, Data Dragon, Crawler Bot, Feature Engineering (LOMO) + LightGBM/WPA%, Match Review UI & Docker/DevLite | `#03`, `#06`, `#07`, `#08`, `#09`, `#10`, `#12`, `#15`, `#16` |
 
 ### 6.3. Rủi ro dự kiến và phương án xử lý
 | Rủi ro | Tác động | Phương án xử lý |
