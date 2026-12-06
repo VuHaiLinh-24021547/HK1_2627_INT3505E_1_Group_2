@@ -9,28 +9,11 @@ from flask import Response, current_app, g, json, request
 from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
 
+from ..exceptions import ApiError
+
 log = logging.getLogger("app.errors")
 
 PROBLEM_JSON = "application/problem+json"
-
-
-class ApiError(Exception):
-    def __init__(
-        self,
-        status: int,
-        code: str,
-        detail: str,
-        headers: dict[str, str] | None = None,
-        errors: list[dict[str, Any]] | None = None,
-        **extensions: Any,
-    ):
-        super().__init__(detail)
-        self.status = status
-        self.code = code
-        self.detail = detail
-        self.headers = headers or {}
-        self.errors = errors
-        self.extensions = extensions
 
 
 def _type_uri(code: str) -> str:

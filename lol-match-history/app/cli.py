@@ -490,6 +490,43 @@ def register_cli(app: Flask) -> None:
             f"{counts['staticAssets']} static catalogs."
         )
 
+    @app.cli.command("clear-demo")
+    def clear_demo_command() -> None:
+        """Delete seeded demo player (Player1#VN2 / demo-puuid) and its demo matches from DB & Redis."""
+        from .extensions import get_redis
+
+        demo_match_ids = [f"VN2_49281726{i}" for i in range(10)]
+        deleted_participants = (
+            db.session.query(MatchParticipant)
+            .filter((MatchParticipant.puuid == DEMO_PUUID) | (MatchParticipant.match_id.in_(demo_match_ids)))
+            .delete(synchronize_session=False)
+        )
+        deleted_timelines = (
+            db.session.query(MatchTimeline)
+            .filter(MatchTimeline.match_id.in_(demo_match_ids))
+            .delete(synchronize_session=False)
+        )
+        deleted_matches = (
+            db.session.query(Match)
+            .filter(Match.match_id.in_(demo_match_ids))
+            .delete(synchronize_session=False)
+        )
+        deleted_players = (
+            db.session.query(Player)
+            .filter((Player.puuid == DEMO_PUUID) | ((Player.game_name == "Player1") & (Player.tag_line == "VN2")))
+            .delete(synchronize_session=False)
+        )
+        db.session.commit()
+        try:
+            r = get_redis()
+            r.delete("player:riotid:vn2:player1:vn2", f"sync:cooldown:{DEMO_PUUID}")
+        except Exception:
+            pass
+        click.echo(
+            f"Cleared demo data: {deleted_players} players, {deleted_matches} matches, "
+            f"{deleted_participants} participants, {deleted_timelines} timelines."
+        )
+
     @app.cli.command("crawl-matches")
     @click.option("--region", default="vn2", show_default=True, help="Riot platform region.")
     @click.option("--target", default=200, type=int, show_default=True, help="Target number of new matches.")

@@ -12,14 +12,13 @@ import redis as redis_lib
 from flask import Flask, current_app
 from sqlalchemy import select
 
+from ..constants import SYNC_JOB_PREFIX
 from ..extensions import db, get_redis
 from ..models import Match, MatchParticipant, Player
 from .player_service import invalidate_player_cache
 from .riot_client import RiotClient, RiotClientError, RiotNotFoundError
 
 log = logging.getLogger("app.services.sync_service")
-
-SYNC_JOB_PREFIX = "sync:job:"
 
 
 def _now_iso() -> str:

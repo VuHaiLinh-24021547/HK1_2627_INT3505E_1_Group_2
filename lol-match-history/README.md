@@ -1,6 +1,6 @@
 # RiftReview — LoL Match History & Analytics API
 
-REST API backend (Flask 3 + SQLAlchemy 2 + Redis + LightGBM) phục vụ tra cứu lịch sử đấu Liên Minh Huyền Thoại và phân tích hậu trận theo phong cách *Coachless Review*.
+REST API backend (Flask 3 + SQLAlchemy 2 + Redis + LightGBM) và giao diện Web (Next.js 15 + Tailwind CSS + BFF Proxy `/api/lol/*`) phục vụ tra cứu lịch sử đấu Liên Minh Huyền Thoại và phân tích hậu trận theo phong cách *Coachless Review*.
 
 - **Phiên bản API:** `/api/v1` (OpenAPI 3.x + Swagger UI)
 - **Nhóm thực hiện:** Vũ Hải Linh, Đinh Phúc Hưng (Kế hoạch Tuần 12–15 xem tại [`docs/task_assigned.md`](docs/task_assigned.md))
@@ -15,6 +15,7 @@ REST API backend (Flask 3 + SQLAlchemy 2 + Redis + LightGBM) phục vụ tra c�
 - **Cursor-based (Keyset) Pagination:** Phân trang lịch sử đấu và danh sách bản vá bằng cursor Base64-URL ký HMAC (`SECRET_KEY`), tránh trùng/sót bản ghi.
 - **Tích hợp Riot API & Data Dragon:** Hỗ trợ định tuyến 14 khu vực (`platform` / `asia` / `sea` / `europe` / `americas`), Token Bucket 2 tầng + xử lý `429 Retry-After`, lazy-fetch `match_timelines`, và cache Data Dragon có `ETag` / `304 Not Modified`.
 - **Pipeline Machine Learning (LightGBM):** Crawler bot (`flask crawl-matches`), Feature Engineering (`initial_win_rate` 5 đường, scaling 3 pha, Leave-One-Match-Out chống target leakage), huấn luyện mô hình (`flask train-win-model`), suy luận đồ thị Win Probability theo từng sự kiện (`MM:SS`) & đóng góp người chơi (WPA%) trong `/matches/<matchId>/review`.
+- **Next.js 15 BFF Proxy (`/api/lol/*`) & Giao diện Web:** Tự động cấp/cache/làm mới JWT `RS256` ở server-side (không lộ `client_secret` hay `RIOT_API_KEY` ra trình duyệt), xử lý CORS và chặn truy cập trực tiếp `/oauth/*`; hỗ trợ tra cứu Riot ID, hồ sơ người chơi, nút đồng bộ hiển thị đếm ngược cooldown 120s, lịch sử đấu phân trang cursor + bộ lọc (`queueId`, `championId`) và trang xem chi tiết hậu trận.
 - **Chế độ chạy linh hoạt:** Hỗ trợ `DevLite` (SQLite + `fakeredis` + background thread, không cần cài Docker/Postgres/Redis) và `Dev`/`Prod` (PostgreSQL + Redis + RQ).
 
 ---
@@ -24,14 +25,18 @@ REST API backend (Flask 3 + SQLAlchemy 2 + Redis + LightGBM) phục vụ tra c�
 ```text
 lol-match-history/
 ├── app/
-│   ├── __init__.py          # Flask App Factory (create_app) & auto RSA keypair (Dev/Test)
+│   ├── __init__.py          # Flask App Factory (create_app), logging & auto RSA keypair (Dev/Test)
 │   ├── cli.py               # CLI: seed-demo, crawl-matches, train-win-model
 │   ├── config.py            # DevConfig, DevLiteConfig, TestConfig, ProdConfig (nạp .env)
+│   ├── constants.py         # Hằng số dùng chung & Redis key prefixes
+│   ├── exceptions.py        # Lỗi miền ứng dụng ApiError (tách khỏi tầng HTTP)
 │   ├── extensions.py        # SQLAlchemy, Flask-Migrate, Redis / FakeRedis
+│   ├── logging_config.py    # Cấu hình basic logging & TraceIdFilter theo từng request
 │   ├── models.py            # ORM Models (players, matches, match_participants, match_timelines, static_assets)
 │   ├── api/
 │   │   ├── __init__.py      # Blueprint /api/v1 & Swagger UI
 │   │   ├── auth.py          # Xác thực JWT RS256/ES256, scope & Redis jti revocation
+│   │   ├── common.py        # Helper validate PUUID, query params & format dùng chung
 │   │   ├── docs.py          # /api/v1/openapi.yaml & /api/v1/docs
 │   │   ├── errors.py        # RFC 9457 error handler
 │   │   ├── health.py        # GET /api/v1/health
@@ -56,10 +61,27 @@ lol-match-history/
 ├── docs/
 │   ├── openapi.yaml         # Hợp đồng OpenAPI 3.0.3
 │   └── task_assigned.md     # Phân công công việc & backlog Tuần 12–15
+├── frontend/                # Next.js 15 (App Router, TypeScript strict) + Tailwind CSS
+│   ├── src/
+│   │   ├── app/
+│   │   │   ├── api/lol/[...path]/route.ts  # BFF Proxy (/api/lol/*), allowlist & CORS
+│   │   │   ├── matches/[matchId]/page.tsx  # Trang phân tích hậu trận (/review)
+│   │   │   ├── layout.tsx                  # Root layout & điều hướng
+│   │   │   └── page.tsx                    # Trang tra cứu Riot ID & lịch sử đấu
+│   │   ├── components/                     # SearchBar, ProfileCard (Cooldown), Filters, MatchCard
+│   │   ├── lib/
+│   │   │   ├── server/bff-auth.ts          # Quản lý & làm mới JWT RS256 ở server-side
+│   │   │   ├── api-client.ts               # Client gọi /api/lol/* chuẩn RFC 9457
+│   │   │   └── lol-constants.ts            # Khu vực Riot, chế độ chơi & helper hiển thị
+│   │   └── types/api.ts                    # TypeScript interfaces khớp OpenAPI
+│   ├── .env.example                        # Biến môi trường server-side cho BFF
+│   ├── next.config.ts
+│   ├── package.json
+│   └── tsconfig.json
 ├── migrations/              # Alembic database migrations
 ├── tests/
-│   ├── integration/         # Kiểm thử bảo mật, RFC 9457, OAuth, Idempotency, Cursor
-│   └── unit/                # Kiểm thử services, RiotClient, DDragon, ML, /review, CLI
+│   ├── integration/         # Kiểm thử bảo mật, RFC 9457, OAuth, Idempotency, Cursor & Edge cases
+│   └── unit/                # Kiểm thử services, RiotClient, DDragon, ML, /review, Logging, CLI
 ├── .env.example             # File mẫu biến môi trường
 ├── requirements.txt
 └── pytest.ini
@@ -70,6 +92,7 @@ lol-match-history/
 ## Yêu cầu & Cài đặt
 
 - Python `3.11+`
+- Node.js `20+` & `npm` *(cho giao diện Frontend Next.js 15)*
 - PostgreSQL `15+` & Redis `7+` *(tùy chọn — mặc định chế độ `devlite` dùng SQLite + `fakeredis`)*
 
 ```bash
@@ -105,12 +128,62 @@ flask --app "app:create_app('devlite')" run --debug
 
 ### 2. Chế độ `dev` (PostgreSQL + Redis + RQ)
 
-Cấu hình `APP_ENV=dev`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `OAUTH_CLIENTS`, `RIOT_API_KEY` trong `.env`, sau đó chạy:
+1. **Khởi động PostgreSQL và Redis** (nếu chưa chạy — tránh lỗi `Connection refused` ở cổng `5432`):
 
 ```bash
-flask --app app:create_app db upgrade
-flask --app app:create_app run --debug
+# Cách A: Dịch vụ cài trực tiếp trên Linux
+sudo systemctl start postgresql redis-server
+sudo -u postgres psql -c "ALTER USER postgres WITH PASSWORD 'postgres';"
+sudo -u postgres createdb lol_match_history
+
+# Cách B: Chạy nhanh bằng Docker
+sudo docker run -d --name rift-pg -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=lol_match_history -p 5432:5432 postgres:15
+sudo docker run -d --name rift-redis -p 6379:6379 redis:7
 ```
+
+2. **Cấu hình `.env`** với `APP_ENV=dev`, `DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/lol_match_history`, `REDIS_URL=redis://localhost:6379/0`, `SECRET_KEY`, `OAUTH_CLIENTS`, `RIOT_API_KEY`.
+
+3. **Chạy migration, Flask server và RQ Worker:**
+
+```bash
+# Tạo bảng trên PostgreSQL
+flask --app app:create_app db upgrade
+
+# Terminal 1: Chạy Flask API server
+flask --app app:create_app run --debug
+
+# Terminal 2: Chạy RQ worker xử lý hàng đợi "sync" (bắt buộc khi SYNC_MODE=rq)
+rq worker --url redis://localhost:6379/0 sync
+```
+
+### 3. Chạy Frontend Next.js 15 + BFF Proxy (`/api/lol/*`)
+
+Sau khi Flask backend đã chạy ở cổng `5000`:
+
+```bash
+cd lol-match-history/frontend
+
+# 1. Cài đặt dependencies
+npm install
+
+# 2. Tạo file .env.local (điền BACKEND_CLIENT_SECRET khớp với OAUTH_CLIENTS của backend)
+cp .env.example .env.local
+
+# 3. Chạy Next.js dev server (mặc định http://localhost:3000)
+npm run dev
+```
+
+Truy cập ứng dụng tại `http://localhost:3000`.
+
+**Biến môi trường Frontend BFF (`frontend/.env.local`, chỉ đọc ở server-side, không dùng `NEXT_PUBLIC_`):**
+
+| Biến | Mặc định | Mô tả |
+| :--- | :--- | :--- |
+| `BACKEND_API_URL` | `http://127.0.0.1:5000` | Địa chỉ Flask API backend |
+| `BACKEND_CLIENT_ID` | `demo-client` | OAuth `client_id` của BFF |
+| `BACKEND_CLIENT_SECRET` | *(bắt buộc)* | OAuth `client_secret` giữ kín ở server-side |
+| `BACKEND_OAUTH_SCOPES` | `players:read players:sync matches:read static:read` | Danh sách scope yêu cầu khi cấp JWT `RS256` |
+| `BFF_ALLOWED_ORIGINS` | *(tùy chọn)* | Danh sách origin cho phép CORS (phân tách bằng dấu phẩy) |
 
 ### Các lệnh Flask CLI hỗ trợ
 
@@ -131,6 +204,19 @@ Sau khi khởi động server, truy cập:
 - Swagger UI: `http://127.0.0.1:5000/api/v1/docs/` (hoặc `http://127.0.0.1:5000/docs`)
 - OpenAPI YAML: `http://127.0.0.1:5000/api/v1/openapi.yaml`
 
+### Logging & Truy vết (`X-Trace-Id`)
+
+Log được xuất ra `stdout` theo định dạng `%(asctime)s %(levelname)s [%(name)s] trace=%(trace_id)s %(message)s` (tự động gắn `trace_id` khớp với header `X-Trace-Id` và trường `traceId` trong lỗi RFC 9457, không ghi lộ Bearer token hay API key):
+
+```bash
+# Chạy kèm mức log chi tiết hơn và lưu đồng thời ra file instance/app.log
+LOG_LEVEL=DEBUG flask --app "app:create_app('devlite')" run --debug 2>&1 | tee -a instance/app.log
+
+# Theo dõi realtime hoặc lọc log theo traceId
+tail -f instance/app.log
+grep "trace=<trace_id>" instance/app.log
+```
+
 ---
 
 ## Các biến môi trường chính (`.env`)
@@ -138,6 +224,7 @@ Sau khi khởi động server, truy cập:
 | Biến | Mặc định | Mô tả |
 | :--- | :--- | :--- |
 | `APP_ENV` | `devlite` | Chọn cấu hình: `devlite`, `dev`, `test`, `prod` |
+| `LOG_LEVEL` | `INFO` (`WARNING` ở `test`) | Mức độ log hệ thống (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `SECRET_KEY` | *(bắt buộc trong `.env`)* | Khóa ký HMAC cho cursor pagination (không commit lên Git) |
 | `OAUTH_CLIENTS` | `{}` | Chuỗi JSON ánh xạ `client_id` → `{secret, scopes}` (xem `.env.example`) |
 | `DATABASE_URL` | `sqlite:///instance/devlite.db` | Chuỗi kết nối SQLAlchemy |
@@ -145,6 +232,10 @@ Sau khi khởi động server, truy cập:
 | `USE_FAKE_REDIS` | `false` (`true` ở `devlite`/`test`) | Dùng `fakeredis` thay cho Redis server |
 | `RIOT_API_KEY` | `""` | Riot Games API Key (giữ ở backend, không lộ ra client) |
 | `ENABLE_DEV_OAUTH` | `true` (`false` ở `prod`) | Bật endpoint cấp/thu hồi JWT nội bộ `/api/v1/oauth/*` |
+| `GOOGLE_OAUTH_ENABLED` | `false` (`true` ở `prod`) | Bật xác thực Google OIDC ID Token (JWKS) và `/api/v1/oauth/google/*` |
+| `GOOGLE_CLIENT_ID` | `""` | Google OAuth Client ID (dùng để verify `aud` của ID Token) |
+| `GOOGLE_CLIENT_SECRET` | `""` | Google OAuth Client Secret (dùng cho `/api/v1/oauth/google/callback`) |
+| `GOOGLE_REDIRECT_URI` | `http://127.0.0.1:5000/api/v1/oauth/google/callback` | Callback URL đã đăng ký trên Google Cloud Console |
 | `SYNC_COOLDOWN_SEC` | `120` | Thời gian chờ giữa 2 lần đồng bộ của cùng 1 `puuid` (giây) |
 | `ML_MODEL_PATH` | `instance/ml/win_prob_model.pkl` | Đường dẫn file mô hình LightGBM đã huấn luyện |
 
@@ -157,6 +248,8 @@ Sau khi khởi động server, truy cập:
 | `GET /api/v1/health` | Public | Kiểm tra trạng thái Flask app, DB và Redis |
 | `POST /api/v1/oauth/tokens` | Client Creds | Cấp JWT `RS256` (`grant_type=client_credentials`, chỉ nhận `application/json`) |
 | `POST /api/v1/oauth/revocations` | Client Creds | Thu hồi JWT theo `jti` (RFC 7009, chỉ nhận `application/json`) |
+| `GET /api/v1/oauth/google/login` | Public | Bắt đầu đăng nhập Google OAuth (`302` redirect hoặc `?mode=json`, lưu `state`/`nonce` trên Redis) |
+| `GET /api/v1/oauth/google/callback` | Public | Đổi `code` lấy Google ID Token, verify JWKS + `nonce` và trả Bearer token cho Production |
 | `GET /api/v1/regions/<region>/players/<gameName>/<tagLine>` | `players:read` | Tra cứu hồ sơ Riot ID (Redis → DB → Riot API) kèm trạng thái cooldown |
 | `POST /api/v1/players/<puuid>/sync-jobs` | `players:sync` | Tạo job đồng bộ bất đồng bộ (hỗ trợ `Idempotency-Key` & cooldown 120s) |
 | `GET /api/v1/sync-jobs/<jobId>` | `players:sync` | Kiểm tra trạng thái job đồng bộ (`createdBy == sub`) |
@@ -172,9 +265,14 @@ Sau khi khởi động server, truy cập:
 ```bash
 cd lol-match-history
 
-# Chạy toàn bộ unit & integration tests (34 tests)
+# Chạy toàn bộ unit & integration tests backend (90 tests)
 pytest
 
 # Kiểm tra độ phủ mã nguồn theo ngưỡng nghiệm thu (>= 85%)
 pytest --cov=app/api --cov=app/services --cov-fail-under=85
+
+# Kiểm tra TypeScript strict và production build cho Frontend Next.js 15
+cd frontend
+npm run typecheck
+npm run build
 ```

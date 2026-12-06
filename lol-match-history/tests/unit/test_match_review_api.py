@@ -226,7 +226,39 @@ def test_match_review_auth_and_validation_errors(app, client, auth_headers):
     assert r_reg.status_code == 400
     assert r_reg.get_json()["code"] == "INVALID_REGION"
 
+    # 400 invalid focusPuuid (exceeds 78 chars)
+    r_focus = client.get(f"/api/v1/matches/VN2_492817269/review?focusPuuid={'x' * 90}", headers=headers)
+    assert r_focus.status_code == 400
+    assert r_focus.get_json()["code"] == "INVALID_QUERY_PARAMETER"
+
     # 404 match not found
     r_404 = client.get("/api/v1/matches/VN2_999999999/review", headers=headers)
     assert r_404.status_code == 404
     assert r_404.get_json()["code"] == "MATCH_NOT_FOUND"
+
+
+def test_match_review_handles_missing_timeline_and_empty_teams_jsonb(app, client, auth_headers):
+    app.config["RIOT_API_KEY"] = ""
+    with app.app_context():
+        seed_demo_data()
+        match = db.session.query(Match).order_by(Match.match_id.asc()).first()
+        assert match is not None
+        match_id = match.match_id
+        match.teams_jsonb = []
+        existing_tl = db.session.get(MatchTimeline, match_id)
+        if existing_tl:
+            db.session.delete(existing_tl)
+        db.session.commit()
+
+    resp = client.get(
+        f"/api/v1/matches/{match_id}/review",
+        headers=auth_headers(["matches:read"]),
+    )
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["timeline"] is None
+    assert len(body["teams"]) == 2
+    assert {t["teamId"] for t in body["teams"]} == {100, 200}
+    assert sum(t["kills"] for t in body["teams"]) == sum(p["kills"] for p in body["participants"])
+    assert body["analytics"] is not None
+    assert all(p["itemPurchases"] == [] for p in body["participants"])
