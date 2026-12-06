@@ -2,41 +2,39 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 
 from flask import current_app, g, jsonify, request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ..constants import INT32_MAX, SYNC_COOLDOWN_PREFIX, SYNC_JOB_PREFIX
 from ..extensions import db, get_redis
 from ..models import Player
+from ..services.riot_client import normalize_region
 from ..services.sync_service import enqueue_sync_job
 from . import api_v1
 from .auth import require_scopes
+from .common import validate_puuid
 from .errors import ApiError
 from .idempotency import abort_idempotency, begin_idempotency, complete_idempotency, compute_request_hash, parse_idempotency_key
 
-SUPPORTED_REGIONS = {"vn2", "sg2", "tw2", "oc1", "kr", "jp1", "euw1", "eun1", "tr1", "ru", "na1", "br1", "la1", "la2"}
-
-SYNC_COOLDOWN_PREFIX = "sync:cooldown:"
-SYNC_JOB_PREFIX = "sync:job:"
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
 
 
 class SyncJobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     region: str | None = Field(default=None, max_length=10)
     count: int = Field(default=20, ge=1, le=100, strict=True)
-    queueId: int | None = Field(default=None, ge=0, strict=True)
+    queueId: int | None = Field(default=None, ge=0, le=INT32_MAX, strict=True)
 
     @field_validator("region")
     @classmethod
     def _region(cls, v):
         if v is None:
             return v
-        norm = v.strip().lower()
-        if norm not in SUPPORTED_REGIONS:
-            raise ValueError(f"Unsupported region '{v}'.")
-        return norm
+        return normalize_region(v)
 
 
 def _public_job(job: dict) -> dict:
@@ -46,6 +44,7 @@ def _public_job(job: dict) -> dict:
 @api_v1.post("/players/<puuid>/sync-jobs")
 @require_scopes("players:sync")
 def create_sync_job(puuid: str):
+    validate_puuid(puuid)
     raw = request.get_data(cache=True)
     if raw.strip() and not request.is_json:
         raise ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "Request body must be sent as Content-Type: application/json.")
@@ -147,6 +146,8 @@ def create_sync_job(puuid: str):
 @api_v1.get("/sync-jobs/<job_id>")
 @require_scopes("players:sync")
 def get_sync_job(job_id: str):
+    if not job_id or not _JOB_ID_RE.match(job_id):
+        raise ApiError(400, "INVALID_JOB_ID", "Job ID must be 1-64 URL-safe characters.")
     raw = get_redis().get(f"{SYNC_JOB_PREFIX}{job_id}")
     if not raw:
         raise ApiError(404, "SYNC_JOB_NOT_FOUND", f"Sync job '{job_id}' was not found.")

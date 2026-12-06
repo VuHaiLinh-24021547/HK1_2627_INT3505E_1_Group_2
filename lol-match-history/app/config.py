@@ -29,6 +29,7 @@ class Config:
     SECRET_KEY = os.getenv("SECRET_KEY")
     JSON_SORT_KEYS = False
     API_VERSION = "1.0.0"
+    LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
     PROBLEM_TYPE_BASE = os.getenv("PROBLEM_TYPE_BASE", "https://lol-match-history.local/errors/")
 
     SQLALCHEMY_DATABASE_URI = os.getenv(
@@ -68,6 +69,23 @@ class Config:
     JWT_PRIVATE_KEY_PEM = os.getenv("JWT_PRIVATE_KEY_PEM", "")
     JWT_PUBLIC_KEY_PEM = os.getenv("JWT_PUBLIC_KEY_PEM", "")
 
+    GOOGLE_OAUTH_ENABLED = os.getenv("GOOGLE_OAUTH_ENABLED", "false").lower() in {"1", "true", "yes"}
+    GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+    GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
+    GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "http://127.0.0.1:5000/api/v1/oauth/google/callback")
+    GOOGLE_JWKS_URL = os.getenv("GOOGLE_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs")
+    GOOGLE_AUTH_URL = os.getenv("GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth")
+    GOOGLE_TOKEN_URL = os.getenv("GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token")
+    GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"]
+    GOOGLE_DEFAULT_SCOPES = os.getenv("GOOGLE_DEFAULT_SCOPES", " ".join(DEFAULT_SCOPES)).split()
+    GOOGLE_STATE_TTL_SEC = int(os.getenv("GOOGLE_STATE_TTL_SEC", "600"))
+    GOOGLE_TICKET_TTL_SEC = int(os.getenv("GOOGLE_TICKET_TTL_SEC", "60"))
+    OAUTH_ALLOWED_NEXT_ORIGINS = [
+        o.strip().rstrip("/")
+        for o in os.getenv("OAUTH_ALLOWED_NEXT_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+        if o.strip()
+    ]
+
     OAUTH_CLIENTS = _load_oauth_clients(os.getenv("OAUTH_CLIENTS"))
 
 
@@ -86,6 +104,7 @@ class DevLiteConfig(Config):
 
 class TestConfig(Config):
     TESTING = True
+    LOG_LEVEL = "WARNING"
     SECRET_KEY = "test-secret-key"
     RIOT_API_KEY = ""
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
@@ -103,6 +122,8 @@ class ProdConfig(Config):
     DEBUG = False
     USE_FAKE_REDIS = False
     ENABLE_DEV_OAUTH = False
+    GOOGLE_OAUTH_ENABLED = os.getenv("GOOGLE_OAUTH_ENABLED", "true").lower() in {"1", "true", "yes"}
+    JWT_JWKS_URL = os.getenv("JWT_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs")
     SYNC_MODE = os.getenv("SYNC_MODE", "rq")
 
 

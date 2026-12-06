@@ -8,13 +8,11 @@ from typing import Any
 from flask import current_app
 from sqlalchemy import func, select
 
-from ..api.errors import ApiError
+from ..constants import PLAYER_RIOTID_CACHE_PREFIX, SYNC_COOLDOWN_PREFIX
+from ..exceptions import ApiError
 from ..extensions import db, get_redis
 from ..models import Player
 from .riot_client import RiotClient, RiotClientError, RiotNotFoundError, normalize_region
-
-PLAYER_RIOTID_CACHE_PREFIX = "player:riotid:"
-SYNC_COOLDOWN_PREFIX = "sync:cooldown:"
 
 
 def _iso_utc(dt: datetime | None) -> str | None:
@@ -97,8 +95,13 @@ def get_player_by_riot_id(
 
     clean_name = (game_name or "").strip()
     clean_tag = (tag_line or "").strip()
-    if not clean_name or len(clean_name) > 64 or not clean_tag or len(clean_tag) > 16:
-        raise ApiError(400, "INVALID_RIOT_ID", "gameName (1-64) and tagLine (1-16) are required.")
+    has_control = any(ord(ch) < 32 or ord(ch) == 127 for ch in (game_name or "") + (tag_line or ""))
+    if has_control or not clean_name or len(clean_name) > 16 or not clean_tag or len(clean_tag) > 4:
+        raise ApiError(
+            400,
+            "INVALID_RIOT_ID",
+            "gameName (1-16 chars) and tagLine (1-4 chars) are required and must not contain control characters.",
+        )
 
     r = get_redis()
     cache_ttl = int(current_app.config.get("PLAYER_CACHE_TTL_SEC", 300))

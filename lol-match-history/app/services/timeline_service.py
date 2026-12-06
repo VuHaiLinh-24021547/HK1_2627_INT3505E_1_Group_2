@@ -1,14 +1,17 @@
 """Lazy-fetch and normalization service for Riot Match-V5 Timelines."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from flask import current_app
 
-from ..api.errors import ApiError
+from ..exceptions import ApiError
 from ..extensions import db
 from ..models import Match, MatchTimeline
 from .riot_client import RiotClient, RiotClientError, RiotNotFoundError, infer_region_from_match_id, normalize_region
+
+log = logging.getLogger("app.services.timeline_service")
 
 _KEY_EVENT_TYPES = frozenset({"CHAMPION_KILL", "ELITE_MONSTER_KILL", "BUILDING_KILL"})
 _ITEM_EVENT_TYPES = frozenset({"ITEM_PURCHASED", "ITEM_SOLD", "ITEM_DESTROYED", "ITEM_UNDO"})
@@ -145,6 +148,7 @@ def get_or_fetch_timeline(
         raise ApiError(400, "INVALID_REGION", str(exc)) from None
 
     if riot_client is None and not (current_app.config.get("RIOT_API_KEY") or "").strip():
+        log.warning("Skipping timeline lazy-fetch for %s: RIOT_API_KEY is not configured.", match_id)
         return None
 
     client = riot_client or RiotClient.from_current_app()

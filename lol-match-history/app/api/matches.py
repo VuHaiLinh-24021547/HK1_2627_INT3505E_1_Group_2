@@ -5,8 +5,8 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from flask import jsonify, request
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from flask import jsonify
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from ..extensions import db
@@ -17,10 +17,10 @@ from ..services.riot_client import normalize_region
 from ..services.timeline_service import get_or_fetch_timeline, serialize_timeline_for_review
 from . import api_v1
 from .auth import require_scopes
-from .errors import ApiError, pydantic_errors
-from .players import _extract_keystone, _format_riot_id
+from .common import extract_keystone, format_riot_id, validate_query_params
+from .errors import ApiError
 
-_MATCH_ID_RE = re.compile(r"^[A-Za-z0-9]{2,5}_\d{1,20}$")
+_MATCH_ID_RE = re.compile(r"^[A-Za-z0-9]{2,5}_\d{1,20}\Z")
 _ROLE_ORDER = {"TOP": 0, "JUNGLE": 1, "MIDDLE": 2, "BOTTOM": 3, "UTILITY": 4}
 
 
@@ -28,7 +28,7 @@ class MatchReviewQuery(BaseModel):
     # Allowlist query parameters strictly per OpenAPI spec.
     model_config = ConfigDict(extra="forbid")
     region: str | None = Field(default=None, min_length=2, max_length=10)
-    focusPuuid: str | None = Field(default=None, min_length=1, max_length=78)
+    focusPuuid: str | None = Field(default=None, min_length=1, max_length=78, pattern=r"^[A-Za-z0-9_-]{1,78}$")
 
 
 def _normalize_teams(match: Match, participants: list[MatchParticipant]) -> list[dict[str, Any]]:
@@ -107,26 +107,7 @@ def get_match_review(match_id: str):
             f"Match ID '{match_id}' does not match the expected Riot match ID format (e.g. VN2_492817269).",
         )
 
-    args: dict[str, str] = {}
-    for key in request.args:
-        vals = request.args.getlist(key)
-        if len(vals) > 1:
-            raise ApiError(400, "DUPLICATE_QUERY_PARAMETER", f"Query parameter '{key}' was supplied more than once.")
-        args[key] = vals[0]
-
-    try:
-        q = MatchReviewQuery.model_validate(args)
-    except ValidationError as exc:
-        errs = pydantic_errors(exc)
-        unknown = [e["field"] for e in errs if e["code"] == "extra_forbidden"]
-        if unknown:
-            raise ApiError(
-                400,
-                "UNSUPPORTED_QUERY_PARAMETER",
-                f"Unsupported query parameter(s): {', '.join(unknown)}.",
-                errors=errs,
-            ) from None
-        raise ApiError(400, "INVALID_QUERY_PARAMETER", "One or more query parameters are invalid.", errors=errs) from None
+    q = validate_query_params(MatchReviewQuery)
 
     eff_region: str | None = None
     if q.region is not None:
@@ -176,7 +157,7 @@ def get_match_review(match_id: str):
         participants_payload.append(
             {
                 "puuid": mp.puuid,
-                "riotId": _format_riot_id(mp.riot_id_name, mp.riot_id_tagline),
+                "riotId": format_riot_id(mp.riot_id_name, mp.riot_id_tagline),
                 "teamId": mp.team_id,
                 "teamPosition": mp.team_position,
                 "championId": mp.champion_id,
@@ -192,7 +173,7 @@ def get_match_review(match_id: str):
                 "visionScore": mp.vision_score,
                 "items": list(mp.items_jsonb or []),
                 "spells": list(mp.spells_jsonb or []),
-                "keystoneId": _extract_keystone(mp.runes_jsonb),
+                "keystoneId": extract_keystone(mp.runes_jsonb),
                 "runes": mp.runes_jsonb if mp.runes_jsonb else None,
                 "isFocus": bool(q.focusPuuid and mp.puuid == q.focusPuuid),
                 "participantId": pid,
