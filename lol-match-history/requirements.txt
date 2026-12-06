@@ -9,6 +9,7 @@ fakeredis>=2.23.0
 rq>=1.16.0
 httpx>=0.27.0
 pydantic>=2.7.0
+python-dotenv>=1.0.0
 PyJWT[crypto]>=2.8.0
 cryptography>=42.0.0
 flask-swagger-ui>=4.11.1
