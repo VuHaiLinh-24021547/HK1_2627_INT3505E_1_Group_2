@@ -10,6 +10,7 @@ function getBackendBaseUrl(): string {
 }
 
 const UPSTREAM_TIMEOUT_MS = 20_000;
+const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
 
 type HttpMethod = "GET" | "POST";
 
@@ -226,7 +227,30 @@ async function handleProxy(
   }
 
   const encodedPath = segments.map((s) => encodeURIComponent(s)).join("/");
-  const bodyBuffer = method === "POST" ? await req.arrayBuffer() : undefined;
+  let bodyBuffer: ArrayBuffer | undefined;
+  if (method === "POST") {
+    const contentLengthHeader = req.headers.get("content-length");
+    const declaredLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+      return problemResponse(
+        req,
+        413,
+        "PAYLOAD_TOO_LARGE",
+        "Payload Too Large",
+        `Request body exceeds the maximum allowed size of ${MAX_BODY_BYTES} bytes.`,
+      );
+    }
+    bodyBuffer = await req.arrayBuffer();
+    if (bodyBuffer.byteLength > MAX_BODY_BYTES) {
+      return problemResponse(
+        req,
+        413,
+        "PAYLOAD_TOO_LARGE",
+        "Payload Too Large",
+        `Request body exceeds the maximum allowed size of ${MAX_BODY_BYTES} bytes.`,
+      );
+    }
+  }
 
   const googleToken = req.cookies.get("rift_oauth_token")?.value?.trim();
 

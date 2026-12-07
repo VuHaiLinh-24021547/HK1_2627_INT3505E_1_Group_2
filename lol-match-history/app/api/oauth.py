@@ -5,16 +5,18 @@ import hmac
 import json
 import secrets
 import time
+from typing import Literal
 from urllib.parse import urlencode, urlparse
 
 import httpx
 import jwt
 from flask import current_app, jsonify, redirect, request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..extensions import get_redis
 from . import api_v1
 from .auth import decode_google_id_token, issue_access_token, revoke_token
+from .common import validate_query_params
 from .errors import ApiError
 
 GOOGLE_STATE_PREFIX = "oauth:google:state:"
@@ -23,18 +25,54 @@ GOOGLE_TICKET_PREFIX = "oauth:google:ticket:"
 
 class TokenRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    grant_type: str
-    client_id: str | None = None
-    client_secret: str | None = None
-    scope: str | None = None
+    grant_type: str = Field(min_length=1, max_length=64, strict=True)
+    client_id: str | None = Field(default=None, max_length=128, strict=True)
+    client_secret: str | None = Field(default=None, max_length=256, strict=True)
+    scope: str | None = Field(default=None, max_length=512, strict=True)
 
 
 class RevocationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    token: str = Field(min_length=1)
-    token_type_hint: str | None = None
-    client_id: str | None = None
-    client_secret: str | None = None
+    token: str = Field(min_length=1, max_length=8192, strict=True)
+    token_type_hint: Literal["access_token", "refresh_token"] | None = None
+    client_id: str | None = Field(default=None, max_length=128, strict=True)
+    client_secret: str | None = Field(default=None, max_length=256, strict=True)
+
+
+class GoogleLoginQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["redirect", "json"] = "redirect"
+    next: str | None = Field(default=None, max_length=2048)
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _normalize_mode(cls, v):
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
+
+class GoogleCallbackQuery(BaseModel):
+    # Google OAuth appends standard OIDC params (scope, authuser, prompt, hd, iss); ignore unknown params
+    # while validating lengths and rejecting duplicates via validate_query_params.
+    model_config = ConfigDict(extra="ignore")
+    code: str | None = Field(default=None, max_length=2048)
+    state: str | None = Field(default=None, max_length=256)
+    error: str | None = Field(default=None, max_length=256)
+    error_description: str | None = Field(default=None, max_length=1024)
+
+
+class GoogleExchangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ticket: str = Field(min_length=1, max_length=256, strict=True)
+
+    @field_validator("ticket")
+    @classmethod
+    def _strip_ticket(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("ticket must not be blank")
+        return cleaned
 
 
 def _ensure_dev_oauth_enabled() -> None:
@@ -182,7 +220,8 @@ def _validate_next_url(raw_next: str | None) -> str | None:
 def google_oauth_login():
     _ensure_google_oauth_enabled(require_secret=False)
     cfg = current_app.config
-    next_url = _validate_next_url(request.args.get("next"))
+    q = validate_query_params(GoogleLoginQuery)
+    next_url = _validate_next_url(q.next)
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(24)
     ttl = int(cfg.get("GOOGLE_STATE_TTL_SEC", 600))
@@ -202,7 +241,7 @@ def google_oauth_login():
         }
     )
     auth_url = f"{cfg['GOOGLE_AUTH_URL']}?{params}"
-    if request.args.get("mode", "").strip().lower() == "json":
+    if q.mode == "json":
         resp = jsonify({"authorizationUrl": auth_url, "state": state})
         resp.headers["Cache-Control"] = "no-store"
         return resp, 200
@@ -213,13 +252,14 @@ def google_oauth_login():
 def google_oauth_callback():
     _ensure_google_oauth_enabled(require_secret=True)
     cfg = current_app.config
+    q = validate_query_params(GoogleCallbackQuery)
 
-    if request.args.get("error"):
-        err_desc = request.args.get("error_description") or request.args.get("error")
+    if q.error:
+        err_desc = q.error_description or q.error
         raise ApiError(401, "GOOGLE_AUTH_DENIED", f"Google authentication failed: {err_desc}")
 
-    code = request.args.get("code", "").strip()
-    state = request.args.get("state", "").strip()
+    code = (q.code or "").strip()
+    state = (q.state or "").strip()
     if not code or not state:
         raise ApiError(400, "INVALID_OAUTH_CALLBACK", "Missing required 'code' or 'state' query parameter.")
 
@@ -305,9 +345,8 @@ def google_oauth_exchange_ticket():
     """Redeem a single-use short-lived OAuth handoff ticket from the frontend BFF."""
     _ensure_google_oauth_enabled(require_secret=False)
     data = _parse_oauth_payload()
-    ticket = str(data.get("ticket") or "").strip()
-    if not ticket:
-        raise ApiError(400, "INVALID_OAUTH_TICKET", "Missing required 'ticket' field.")
+    req = GoogleExchangeRequest.model_validate(data)
+    ticket = req.ticket
 
     redis_client = get_redis()
     ticket_key = f"{GOOGLE_TICKET_PREFIX}{ticket}"

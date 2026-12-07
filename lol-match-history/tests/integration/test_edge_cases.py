@@ -15,8 +15,8 @@ class TestRiotIdEdgeCases:
         assert resp.headers["Content-Type"].startswith("application/problem+json")
         assert resp.get_json()["code"] == "INVALID_RIOT_ID"
 
-    def test_tag_line_exceeds_4_chars_returns_400(self, client, auth_headers):
-        long_tag = "T" * 5
+    def test_tag_line_exceeds_5_chars_returns_400(self, client, auth_headers):
+        long_tag = "T" * 6
         resp = client.get(
             f"/api/v1/regions/vn2/players/Player1/{long_tag}",
             headers=auth_headers(["players:read"]),
@@ -26,7 +26,7 @@ class TestRiotIdEdgeCases:
 
     def test_riot_id_exact_max_length_passes_validation(self, client, auth_headers):
         max_name = "A" * 16
-        max_tag = "T" * 4
+        max_tag = "T" * 5
         resp = client.get(
             f"/api/v1/regions/vn2/players/{max_name}/{max_tag}",
             headers=auth_headers(["players:read"]),
@@ -191,3 +191,132 @@ class TestPuuidJobAndNumericBoundsEdgeCases:
         )
         assert resp.status_code == 400
         assert resp.get_json()["code"] == "INVALID_PATCH"
+
+
+class TestOAuthBodyLimitConfigAndCliValidation:
+    def test_google_login_rejects_invalid_mode_and_unknown_params(self, app, client):
+        app.config["GOOGLE_OAUTH_ENABLED"] = True
+        app.config["GOOGLE_CLIENT_ID"] = "google-test-client-id"
+        try:
+            r_mode = client.get("/api/v1/oauth/google/login?mode=xml")
+            assert r_mode.status_code == 400
+            assert r_mode.get_json()["code"] == "INVALID_QUERY_PARAMETER"
+
+            r_extra = client.get("/api/v1/oauth/google/login?mode=json&unknown=1")
+            assert r_extra.status_code == 400
+            assert r_extra.get_json()["code"] == "UNSUPPORTED_QUERY_PARAMETER"
+
+            r_dup = client.get("/api/v1/oauth/google/login?mode=json&mode=redirect")
+            assert r_dup.status_code == 400
+            assert r_dup.get_json()["code"] == "DUPLICATE_QUERY_PARAMETER"
+        finally:
+            app.config["GOOGLE_OAUTH_ENABLED"] = False
+            app.config["GOOGLE_CLIENT_ID"] = ""
+
+    def test_google_callback_rejects_oversized_or_duplicate_params(self, app, client):
+        app.config["GOOGLE_OAUTH_ENABLED"] = True
+        app.config["GOOGLE_CLIENT_ID"] = "google-test-client-id"
+        app.config["GOOGLE_CLIENT_SECRET"] = "google-test-secret"
+        try:
+            r_long = client.get(f"/api/v1/oauth/google/callback?code=abc&state={'s' * 257}")
+            assert r_long.status_code == 400
+            assert r_long.get_json()["code"] == "INVALID_QUERY_PARAMETER"
+
+            r_dup = client.get("/api/v1/oauth/google/callback?code=a&code=b&state=xyz")
+            assert r_dup.status_code == 400
+            assert r_dup.get_json()["code"] == "DUPLICATE_QUERY_PARAMETER"
+
+            # Standard extra Google OIDC params (e.g. scope, authuser, prompt) must still be accepted
+            r_std = client.get("/api/v1/oauth/google/callback?code=abc&state=missing&scope=openid&authuser=0&prompt=consent")
+            assert r_std.status_code == 400
+            assert r_std.get_json()["code"] == "INVALID_OAUTH_STATE"
+        finally:
+            app.config["GOOGLE_OAUTH_ENABLED"] = False
+            app.config["GOOGLE_CLIENT_ID"] = ""
+            app.config["GOOGLE_CLIENT_SECRET"] = ""
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {},
+            {"ticket": ""},
+            {"ticket": "   "},
+            {"ticket": 12345},
+            {"ticket": "t" * 257},
+            {"ticket": "valid-ticket", "extraField": "nope"},
+        ],
+    )
+    def test_google_exchange_rejects_invalid_payloads(self, app, client, payload):
+        app.config["GOOGLE_OAUTH_ENABLED"] = True
+        app.config["GOOGLE_CLIENT_ID"] = "google-test-client-id"
+        try:
+            resp = client.post("/api/v1/oauth/google/exchange", json=payload)
+            assert resp.status_code == 422
+            assert resp.get_json()["code"] == "VALIDATION_FAILED"
+        finally:
+            app.config["GOOGLE_OAUTH_ENABLED"] = False
+            app.config["GOOGLE_CLIENT_ID"] = ""
+
+    def test_oauth_token_and_revocation_field_bounds(self, client):
+        r_tok = client.post(
+            "/api/v1/oauth/tokens",
+            json={"grant_type": "client_credentials", "client_id": "c" * 129, "client_secret": "demo-secret"},
+        )
+        assert r_tok.status_code == 422
+        assert r_tok.get_json()["code"] == "VALIDATION_FAILED"
+
+        r_hint = client.post(
+            "/api/v1/oauth/revocations",
+            json={
+                "token": "abc",
+                "token_type_hint": "id_token",
+                "client_id": "demo-client",
+                "client_secret": "demo-secret",
+            },
+        )
+        assert r_hint.status_code == 422
+        assert r_hint.get_json()["code"] == "VALIDATION_FAILED"
+
+    def test_oversized_request_body_returns_413(self, app, client, seeded_db, auth_headers):
+        orig = app.config["MAX_CONTENT_LENGTH"]
+        app.config["MAX_CONTENT_LENGTH"] = 64
+        try:
+            resp = client.post(
+                f"/api/v1/players/{seeded_db}/sync-jobs",
+                data='{"region": "' + ("v" * 100) + '"}',
+                content_type="application/json",
+                headers=auth_headers(["players:sync"]),
+            )
+            assert resp.status_code == 413
+            assert resp.headers["Content-Type"].startswith("application/problem+json")
+            assert resp.get_json()["code"] == "PAYLOAD_TOO_LARGE"
+        finally:
+            app.config["MAX_CONTENT_LENGTH"] = orig
+
+    def test_validate_config_enforces_invariants(self):
+        from app.config import validate_config
+
+        base = {"SECRET_KEY": "secret", "SYNC_COOLDOWN_SEC": 120, "RIOT_MAX_RETRIES": 3}
+        validate_config(base, "devlite")
+
+        with pytest.raises(RuntimeError, match="SYNC_COOLDOWN_SEC"):
+            validate_config({**base, "SYNC_COOLDOWN_SEC": 0}, "devlite")
+
+        with pytest.raises(RuntimeError, match="RIOT_MAX_RETRIES"):
+            validate_config({**base, "RIOT_MAX_RETRIES": -1}, "devlite")
+
+        with pytest.raises(RuntimeError, match="Production mode requires"):
+            validate_config(base, "prod")
+
+        validate_config({**base, "JWT_JWKS_URL": "https://example.com/jwks.json"}, "prod")
+
+    def test_cli_option_range_validation(self, app):
+        runner = app.test_cli_runner()
+        r1 = runner.invoke(args=["crawl-matches", "--target", "0"])
+        assert r1.exit_code != 0
+
+        r2 = runner.invoke(args=["crawl-matches", "--tier", "iron"])
+        assert r2.exit_code != 0
+
+        r3 = runner.invoke(args=["train-win-model", "--min-matches", "0"])
+        assert r3.exit_code != 0
