@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from flask import Flask, g, request
 
-from .config import CONFIG_MAP, DevLiteConfig
+from .config import CONFIG_MAP, DevLiteConfig, validate_config
 from .extensions import db, init_redis, migrate
 from .logging_config import configure_logging
 
@@ -38,8 +38,7 @@ def create_app(config_name: str | None = None) -> Flask:
     env_name = (config_name or os.getenv("APP_ENV") or "devlite").strip().lower()
     cfg_cls = CONFIG_MAP.get(env_name, DevLiteConfig)
     app.config.from_object(cfg_cls)
-    if not app.config.get("SECRET_KEY"):
-        raise RuntimeError("SECRET_KEY is not set. Please configure it in .env or environment variables.")
+    validate_config(app.config, env_name)
 
     configure_logging(app)
 
@@ -53,8 +52,8 @@ def create_app(config_name: str | None = None) -> Flask:
         db_path = Path(uri.removeprefix("sqlite:///"))
         db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Auto-generate in-memory RS256 keys when PEM env vars are omitted
-    if not app.config.get("JWT_PRIVATE_KEY_PEM") or not app.config.get("JWT_PUBLIC_KEY_PEM"):
+    # Auto-generate in-memory RS256 keys in non-prod environments when PEM env vars are omitted
+    if env_name != "prod" and (not app.config.get("JWT_PRIVATE_KEY_PEM") or not app.config.get("JWT_PUBLIC_KEY_PEM")):
         priv, pub = _generate_rsa_pair()
         app.config["JWT_PRIVATE_KEY_PEM"] = priv
         app.config["JWT_PUBLIC_KEY_PEM"] = pub

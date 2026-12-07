@@ -529,11 +529,17 @@ def register_cli(app: Flask) -> None:
 
     @app.cli.command("crawl-matches")
     @click.option("--region", default="vn2", show_default=True, help="Riot platform region.")
-    @click.option("--target", default=200, type=int, show_default=True, help="Target number of new matches.")
-    @click.option("--queue-id", default=420, type=int, show_default=True, help="Queue ID filter (420=Ranked Solo).")
+    @click.option("--target", default=200, type=click.IntRange(min=1), show_default=True, help="Target number of new matches.")
+    @click.option("--queue-id", default=420, type=click.IntRange(min=0), show_default=True, help="Queue ID filter (420=Ranked Solo).")
     @click.option("--seed", default=None, help="Optional seed Riot ID in GameName#TagLine format.")
-    @click.option("--tier", default="challenger", show_default=True, help="Apex tier when --seed is omitted.")
-    @click.option("--matches-per-player", default=20, type=int, show_default=True, help="Match IDs fetched per player.")
+    @click.option(
+        "--tier",
+        default="challenger",
+        type=click.Choice(["challenger", "grandmaster", "master"], case_sensitive=False),
+        show_default=True,
+        help="Apex tier when --seed is omitted.",
+    )
+    @click.option("--matches-per-player", default=20, type=click.IntRange(min=1, max=100), show_default=True, help="Match IDs fetched per player.")
     def crawl_matches_command(
         region: str,
         target: int,
@@ -562,7 +568,7 @@ def register_cli(app: Flask) -> None:
 
     @app.cli.command("train-win-model")
     @click.option("--output", default=None, help="Optional output path for win_prob_model.pkl.")
-    @click.option("--min-matches", default=6, type=int, show_default=True, help="Minimum matches required.")
+    @click.option("--min-matches", default=6, type=click.IntRange(min=1), show_default=True, help="Minimum matches required.")
     def train_win_model_command(output: str | None, min_matches: int) -> None:
         """Train LightGBM win probability model with Leave-One-Match-Out statistics."""
         from .ml.model import train_win_probability_model

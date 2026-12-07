@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -27,6 +29,7 @@ def _load_oauth_clients(raw: str | None) -> dict[str, dict]:
 
 class Config:
     SECRET_KEY = os.getenv("SECRET_KEY")
+    MAX_CONTENT_LENGTH = int(os.getenv("MAX_CONTENT_LENGTH", str(1 * 1024 * 1024)))
     JSON_SORT_KEYS = False
     API_VERSION = "1.0.0"
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
@@ -133,3 +136,44 @@ CONFIG_MAP = {
     "test": TestConfig,
     "prod": ProdConfig,
 }
+
+_POSITIVE_CONFIG_KEYS = (
+    "MAX_CONTENT_LENGTH",
+    "SYNC_COOLDOWN_SEC",
+    "SYNC_JOB_TTL_SEC",
+    "IDEMPOTENCY_TTL_SEC",
+    "RIOT_RATE_LIMIT_SHORT_MAX",
+    "RIOT_RATE_LIMIT_SHORT_WINDOW",
+    "RIOT_RATE_LIMIT_LONG_MAX",
+    "RIOT_RATE_LIMIT_LONG_WINDOW",
+    "RIOT_HTTP_TIMEOUT_SEC",
+    "PLAYER_CACHE_TTL_SEC",
+    "DDRAGON_CACHE_TTL_SEC",
+    "JWT_ACCESS_TTL_SEC",
+    "GOOGLE_STATE_TTL_SEC",
+    "GOOGLE_TICKET_TTL_SEC",
+)
+
+
+def validate_config(cfg: Mapping[str, Any], env_name: str) -> None:
+    """Validate startup configuration invariants and fail fast on invalid values."""
+    if not cfg.get("SECRET_KEY"):
+        raise RuntimeError("SECRET_KEY is not set. Please configure it in .env or environment variables.")
+
+    for key in _POSITIVE_CONFIG_KEYS:
+        val = cfg.get(key)
+        if val is not None and val <= 0:
+            raise RuntimeError(f"Config '{key}' must be greater than 0 (got {val!r}).")
+
+    retries = cfg.get("RIOT_MAX_RETRIES")
+    if retries is not None and retries < 0:
+        raise RuntimeError(f"Config 'RIOT_MAX_RETRIES' must be >= 0 (got {retries!r}).")
+
+    if env_name == "prod":
+        has_jwt_key = bool(cfg.get("JWT_PUBLIC_KEY_PEM"))
+        has_jwks = bool(cfg.get("JWT_JWKS_URL"))
+        has_google = bool(cfg.get("GOOGLE_OAUTH_ENABLED") and cfg.get("GOOGLE_CLIENT_ID"))
+        if not (has_jwt_key or has_jwks or has_google):
+            raise RuntimeError(
+                "Production mode requires JWT_PUBLIC_KEY_PEM, JWT_JWKS_URL, or GOOGLE_OAUTH_ENABLED with GOOGLE_CLIENT_ID."
+            )
