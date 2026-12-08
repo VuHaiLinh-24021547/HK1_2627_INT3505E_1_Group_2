@@ -308,6 +308,8 @@ for r in db.session.execute(select(AppLog).order_by(AppLog.id.desc()).limit(20))
 | `GOOGLE_CLIENT_ID` | `""` | Google OAuth Client ID (dùng để verify `aud` của ID Token) |
 | `GOOGLE_CLIENT_SECRET` | `""` | Google OAuth Client Secret (dùng cho `/api/v1/oauth/google/callback`) |
 | `GOOGLE_REDIRECT_URI` | `http://127.0.0.1:5000/api/v1/oauth/google/callback` | Callback URL đã đăng ký trên Google Cloud Console |
+| `OAUTH_ALLOWED_NEXT_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowlist các Frontend origin được phép nhận redirect `ticket` sau Google login |
+| `JWT_JWKS_URL` | `https://www.googleapis.com/oauth2/v3/certs` *(ở `prod`)* | JWKS endpoint xác thực chữ ký token từ IdP bên ngoài khi tắt Dev OAuth |
 | `SYNC_COOLDOWN_SEC` | `120` | Thời gian chờ giữa 2 lần đồng bộ của cùng 1 `puuid` (giây) |
 | `ML_MODEL_PATH` | `instance/ml/win_prob_model.pkl` | Đường dẫn file mô hình LightGBM đã huấn luyện |
 
@@ -321,7 +323,8 @@ for r in db.session.execute(select(AppLog).order_by(AppLog.id.desc()).limit(20))
 | `POST /api/v1/oauth/tokens` | Client Creds | Cấp JWT `RS256` (`grant_type=client_credentials`, chỉ nhận `application/json`) |
 | `POST /api/v1/oauth/revocations` | Client Creds | Thu hồi JWT theo `jti` (RFC 7009, chỉ nhận `application/json`) |
 | `GET /api/v1/oauth/google/login` | Public | Bắt đầu đăng nhập Google OAuth (`302` redirect hoặc `?mode=json`, lưu `state`/`nonce` trên Redis) |
-| `GET /api/v1/oauth/google/callback` | Public | Đổi `code` lấy Google ID Token, verify JWKS + `nonce` và trả Bearer token cho Production |
+| `GET /api/v1/oauth/google/callback` | Public | Đổi `code` lấy Google ID Token, verify JWKS + `nonce` và cấp `ticket` / Bearer token cho Production |
+| `POST /api/v1/oauth/google/exchange` | Public | Đổi one-time `ticket` (TTL 60s) từ Next.js BFF lấy phiên đăng nhập Google an toàn |
 | `GET /api/v1/regions/<region>/players/<gameName>/<tagLine>` | `players:read` | Tra cứu hồ sơ Riot ID (Redis → DB → Riot API) kèm trạng thái cooldown |
 | `POST /api/v1/players/<puuid>/sync-jobs` | `players:sync` | Tạo job đồng bộ bất đồng bộ (hỗ trợ `Idempotency-Key` & cooldown 120s) |
 | `GET /api/v1/sync-jobs/<jobId>` | `players:sync` | Kiểm tra trạng thái job đồng bộ (`createdBy == sub`) |

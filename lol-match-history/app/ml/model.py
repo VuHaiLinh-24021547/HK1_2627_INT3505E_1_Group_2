@@ -27,13 +27,25 @@ from .features import (
 from .stats_store import MatchupStatsStore
 
 _HIGHLIGHT_EVENT_TYPES = frozenset({"CHAMPION_KILL", "ELITE_MONSTER_KILL", "BUILDING_KILL"})
+_NON_DIRECTIONAL_FEATURES = frozenset({"minute", "total_kills"})
+_MONOTONE_CONSTRAINTS = [0 if name in _NON_DIRECTIONAL_FEATURES else 1 for name in FEATURE_NAMES]
+BUNDLED_MODEL_PATH = Path(__file__).resolve().parent / "artifacts" / "win_prob_model.pkl"
 
 
-def _default_model_path() -> Path:
+def _primary_model_path() -> Path:
     configured = current_app.config.get("ML_MODEL_PATH")
     if configured:
         return Path(configured)
     return Path(current_app.instance_path) / "ml" / "win_prob_model.pkl"
+
+
+def _default_model_path() -> Path:
+    primary = _primary_model_path()
+    if primary.is_file():
+        return primary
+    if not current_app.config.get("TESTING") and BUNDLED_MODEL_PATH.is_file():
+        return BUNDLED_MODEL_PATH
+    return primary
 
 
 def heuristic_blue_win_prob(state: dict[str, Any]) -> float:
@@ -152,14 +164,17 @@ def train_win_probability_model(
     X_val = np.vstack(X_val_list)
     y_val = np.asarray(y_val_list, dtype=np.int32)
 
-    min_child = max(2, min(10, len(X_train) // 5))
+    # Scale min_child_samples across multiple matches (~28 frames/match) to avoid match-ID memorization
+    min_child = max(2, min(60, len(X_train) // 80))
     clf = LGBMClassifier(
         max_depth=4,
-        reg_lambda=5.0,
+        reg_lambda=10.0,
         num_leaves=15,
-        learning_rate=0.05,
+        learning_rate=0.04,
         n_estimators=120,
         min_child_samples=min_child,
+        colsample_bytree=0.75,
+        monotone_constraints=_MONOTONE_CONSTRAINTS,
         random_state=random_state,
         verbose=-1,
     )
@@ -180,7 +195,7 @@ def train_win_probability_model(
         "valSamples": int(len(X_val)),
     }
 
-    target_path = Path(output_path) if output_path is not None else _default_model_path()
+    target_path = Path(output_path) if output_path is not None else _primary_model_path()
     target_path.parent.mkdir(parents=True, exist_ok=True)
     bundle = {
         "model": clf,
