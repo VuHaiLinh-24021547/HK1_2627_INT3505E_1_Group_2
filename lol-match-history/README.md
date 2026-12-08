@@ -141,7 +141,7 @@ sudo docker run -d --name rift-pg -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD
 sudo docker run -d --name rift-redis -p 6379:6379 redis:7
 ```
 
-2. **Cấu hình `.env`** với `APP_ENV=dev`, `DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/lol_match_history`, `REDIS_URL=redis://localhost:6379/0`, `SECRET_KEY`, `OAUTH_CLIENTS`, `RIOT_API_KEY`.
+2. **Cấu hình `.env`** với `APP_ENV=dev`, `DATABASE_URL=postgresql+psycopg2://postgres:postgres@localhost:5432/lol_match_history`, `REDIS_URL=redis://localhost:6379/0`, `SECRET_KEY`, `OAUTH_CLIENTS`, `RIOT_API_KEY`.
 
 3. **Chạy migration, Flask server và RQ Worker:**
 
@@ -156,7 +156,70 @@ flask --app app:create_app run --debug
 rq worker --url redis://localhost:6379/0 sync
 ```
 
-### 3. Chạy Frontend Next.js 15 + BFF Proxy (`/api/lol/*`)
+### 3. Chế độ `prod` (Production — WSGI + PostgreSQL + Redis + RQ + Google OIDC)
+
+Ở chế độ `prod` (`ProdConfig`), hệ thống tự động siết chặt bảo mật so với `dev`/`devlite`:
+- Tắt `DEBUG` và tắt `FakeRedis` (`USE_FAKE_REDIS=false`, bắt buộc kết nối PostgreSQL & Redis thực).
+- **Vô hiệu hóa hoàn toàn endpoint cấp token nội bộ** (`ENABLE_DEV_OAUTH=false` → `/api/v1/oauth/tokens` và `/api/v1/oauth/revocations` trả `404`).
+- **Bật xác thực người dùng qua Google OAuth 2.0 / OIDC (`GOOGLE_OAUTH_ENABLED=true`):** Backend xác minh chữ ký bất đối xứng `RS256` trực tiếp từ Google JWKS (`https://www.googleapis.com/oauth2/v3/certs`), kiểm tra `aud`, `iss`, `email_verified`, chống replay bằng `state`/`nonce` trên Redis và trao đổi phiên với Next.js BFF qua one-time `ticket` (TTL 60s). *(Hoặc xác thực qua IdP ngoài bằng `JWT_JWKS_URL`).*
+
+1. **Thiết lập Google Cloud Console (OAuth 2.0 Client ID — Web Application):**
+   - **Authorized redirect URIs:** `https://<api-domain>/api/v1/oauth/google/callback` *(hoặc `http://127.0.0.1:5000/api/v1/oauth/google/callback` khi thử nghiệm `prod` local)*.
+
+2. **Cấu hình file `lol-match-history/.env` cho `prod`:**
+
+```dotenv
+APP_ENV=prod
+LOG_LEVEL=INFO
+SECRET_KEY=<sinh-khoa-ngau-nhien-64-hex-bang-python-secrets.token_hex(32)>
+
+DATABASE_URL=postgresql+psycopg2://postgres:<strong-db-password>@localhost:5432/lol_match_history
+REDIS_URL=redis://localhost:6379/0
+RIOT_API_KEY=RGAPI-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+GOOGLE_OAUTH_ENABLED=true
+GOOGLE_CLIENT_ID=<your-google-client-id>.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=<your-google-client-secret>
+GOOGLE_REDIRECT_URI=http://127.0.0.1:5000/api/v1/oauth/google/callback
+OAUTH_ALLOWED_NEXT_ORIGINS=http://localhost:3000
+
+ML_MODEL_PATH=instance/ml/win_prob_model.pkl
+```
+
+3. **Khởi tạo Database, Model ML và chạy Backend bằng Production WSGI Server (`gunicorn` / `waitress`):**
+
+```bash
+cd lol-match-history
+pip install gunicorn   # Trên Windows không hỗ trợ fork có thể dùng: pip install waitress
+
+# 1. Cập nhật schema PostgreSQL & đảm bảo đã có model LightGBM
+APP_ENV=prod flask --app "app:create_app('prod')" db upgrade
+
+# 2. Terminal 1 — Chạy API bằng Gunicorn (Linux / Docker, 4 workers)
+APP_ENV=prod gunicorn -w 4 -b 0.0.0.0:5000 --access-logfile - "app:create_app('prod')"
+# (Hoặc nếu test chế độ prod trực tiếp trên Windows PowerShell):
+# $env:APP_ENV="prod"; waitress-serve --host=0.0.0.0 --port=5000 --call app:create_app
+
+# 3. Terminal 2 — Chạy RQ Worker xử lý hàng đợi đồng bộ "sync"
+APP_ENV=prod rq worker --url redis://localhost:6379/0 sync
+```
+
+4. **Build và chạy Frontend Next.js 15 ở chế độ Production:**
+
+```bash
+cd lol-match-history/frontend
+
+# Cấu hình .env.local trỏ tới địa chỉ Flask prod (không cần BACKEND_CLIENT_SECRET vì prod dùng Google OAuth)
+# BACKEND_API_URL=http://127.0.0.1:5000
+
+npm ci
+npm run build
+npm run start   # Chạy Next.js production server tại cổng 3000 (NODE_ENV=production bật cờ Secure cho HttpOnly cookie khi chạy HTTPS)
+```
+
+> **Luồng đăng nhập ở `prod`:** Truy cập giao diện Web → nhấn **"Đăng nhập Google"** trên thanh điều hướng → xác thực tài khoản Google → Backend verify ID Token + `nonce` → cấp `HttpOnly` cookie `rift_oauth_token` về trình duyệt để gọi an toàn các API qua BFF `/api/lol/*`.
+
+### 4. Chạy Frontend Next.js 15 + BFF Proxy (`/api/lol/*`) ở chế độ Dev / DevLite
 
 Sau khi Flask backend đã chạy ở cổng `5000`:
 
@@ -236,6 +299,8 @@ grep "trace=<trace_id>" instance/app.log
 | `GOOGLE_CLIENT_ID` | `""` | Google OAuth Client ID (dùng để verify `aud` của ID Token) |
 | `GOOGLE_CLIENT_SECRET` | `""` | Google OAuth Client Secret (dùng cho `/api/v1/oauth/google/callback`) |
 | `GOOGLE_REDIRECT_URI` | `http://127.0.0.1:5000/api/v1/oauth/google/callback` | Callback URL đã đăng ký trên Google Cloud Console |
+| `OAUTH_ALLOWED_NEXT_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowlist các Frontend origin được phép nhận redirect `ticket` sau Google login |
+| `JWT_JWKS_URL` | `https://www.googleapis.com/oauth2/v3/certs` *(ở `prod`)* | JWKS endpoint xác thực chữ ký token từ IdP bên ngoài khi tắt Dev OAuth |
 | `SYNC_COOLDOWN_SEC` | `120` | Thời gian chờ giữa 2 lần đồng bộ của cùng 1 `puuid` (giây) |
 | `ML_MODEL_PATH` | `instance/ml/win_prob_model.pkl` | Đường dẫn file mô hình LightGBM đã huấn luyện |
 
@@ -249,7 +314,8 @@ grep "trace=<trace_id>" instance/app.log
 | `POST /api/v1/oauth/tokens` | Client Creds | Cấp JWT `RS256` (`grant_type=client_credentials`, chỉ nhận `application/json`) |
 | `POST /api/v1/oauth/revocations` | Client Creds | Thu hồi JWT theo `jti` (RFC 7009, chỉ nhận `application/json`) |
 | `GET /api/v1/oauth/google/login` | Public | Bắt đầu đăng nhập Google OAuth (`302` redirect hoặc `?mode=json`, lưu `state`/`nonce` trên Redis) |
-| `GET /api/v1/oauth/google/callback` | Public | Đổi `code` lấy Google ID Token, verify JWKS + `nonce` và trả Bearer token cho Production |
+| `GET /api/v1/oauth/google/callback` | Public | Đổi `code` lấy Google ID Token, verify JWKS + `nonce` và cấp `ticket` / Bearer token cho Production |
+| `POST /api/v1/oauth/google/exchange` | Public | Đổi one-time `ticket` (TTL 60s) từ Next.js BFF lấy phiên đăng nhập Google an toàn |
 | `GET /api/v1/regions/<region>/players/<gameName>/<tagLine>` | `players:read` | Tra cứu hồ sơ Riot ID (Redis → DB → Riot API) kèm trạng thái cooldown |
 | `POST /api/v1/players/<puuid>/sync-jobs` | `players:sync` | Tạo job đồng bộ bất đồng bộ (hỗ trợ `Idempotency-Key` & cooldown 120s) |
 | `GET /api/v1/sync-jobs/<jobId>` | `players:sync` | Kiểm tra trạng thái job đồng bộ (`createdBy == sub`) |

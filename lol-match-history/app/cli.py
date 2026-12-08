@@ -516,10 +516,18 @@ def register_cli(app: Flask) -> None:
             .filter((Player.puuid == DEMO_PUUID) | ((Player.game_name == "Player1") & (Player.tag_line == "VN2")))
             .delete(synchronize_session=False)
         )
+        for asset in db.session.query(StaticAsset).filter_by(patch_version="16.23.1").all():
+            if len(asset.champions_jsonb or {}) <= 15:
+                db.session.delete(asset)
         db.session.commit()
         try:
             r = get_redis()
-            r.delete("player:riotid:vn2:player1:vn2", f"sync:cooldown:{DEMO_PUUID}")
+            r.delete(
+                "player:riotid:vn2:player1:vn2",
+                f"sync:cooldown:{DEMO_PUUID}",
+                "ddragon:catalog:16.23.1:vi_VN",
+                "ddragon:catalog:16.23.1:en_US",
+            )
         except Exception:
             pass
         click.echo(

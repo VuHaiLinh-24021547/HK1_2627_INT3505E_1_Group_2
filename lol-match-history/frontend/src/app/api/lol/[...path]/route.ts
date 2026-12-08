@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { clearServerClientToken, getServerClientToken } from "@/lib/server/bff-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -229,8 +230,18 @@ async function handleProxy(
   const bodyBuffer = method === "POST" ? await req.arrayBuffer() : undefined;
 
   const googleToken = req.cookies.get("rift_oauth_token")?.value?.trim();
+  let bearerToken: string | undefined = googleToken;
+  let usingFallbackClientToken = false;
 
-  if (matched.requiresAuth && !googleToken) {
+  if (matched.requiresAuth && !bearerToken) {
+    const serverToken = await getServerClientToken();
+    if (serverToken) {
+      bearerToken = serverToken;
+      usingFallbackClientToken = true;
+    }
+  }
+
+  if (matched.requiresAuth && !bearerToken) {
     return problemResponse(
       req,
       401,
@@ -248,8 +259,22 @@ async function handleProxy(
       encodedPath,
       bodyBuffer,
       matched.requiresAuth,
-      googleToken,
+      bearerToken,
     );
+    if (upstream.status === 401 && usingFallbackClientToken) {
+      clearServerClientToken();
+      const refreshed = await getServerClientToken(true);
+      if (refreshed) {
+        upstream = await forwardToBackend(
+          req,
+          method,
+          encodedPath,
+          bodyBuffer,
+          matched.requiresAuth,
+          refreshed,
+        );
+      }
+    }
   } catch {
     return problemResponse(
       req,

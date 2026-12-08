@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections import deque
 from typing import Any, Callable
 
@@ -9,7 +10,7 @@ from sqlalchemy import select
 
 from ..extensions import db
 from ..models import MatchTimeline
-from .riot_client import RiotClient, RiotNotFoundError, normalize_region
+from .riot_client import RiotClient, RiotClientError, RiotNotFoundError, normalize_region
 from .sync_service import parse_riot_match
 from .timeline_service import parse_riot_timeline
 
@@ -36,8 +37,15 @@ def resolve_seed_puuids(
         puuid = account.get("puuid")
         return [puuid] if puuid else []
 
-    league = riot_client.get_apex_league(norm_region, tier=tier)
-    entries = list(league.get("entries") or [])
+    candidate_tiers = [tier.strip().lower()] + [
+        t for t in ("challenger", "grandmaster", "master") if t != tier.strip().lower()
+    ]
+    entries: list[dict[str, Any]] = []
+    for cand_tier in candidate_tiers:
+        league = riot_client.get_apex_league(norm_region, tier=cand_tier)
+        entries = list(league.get("entries") or [])
+        if entries:
+            break
     entries.sort(key=lambda e: int(e.get("leaguePoints") or 0), reverse=True)
 
     puuids: list[str] = []
@@ -105,6 +113,12 @@ def crawl_matches(
                 )
             except RiotNotFoundError:
                 continue
+            except RiotClientError as exc:
+                if exc.status_code in {401, 403}:
+                    raise
+                log.warning("Skipping player %s after Riot error (%s)", puuid[:12], exc.code)
+                time.sleep(float(getattr(exc, "retry_after", 2.0)))
+                continue
 
             for mid in match_ids:
                 if len(crawled_ids) >= target_matches:
@@ -119,6 +133,12 @@ def crawl_matches(
                 except RiotNotFoundError:
                     not_found += 1
                     continue
+                except RiotClientError as exc:
+                    if exc.status_code in {401, 403}:
+                        raise
+                    log.warning("Skipping match %s detail after Riot error (%s)", mid, exc.code)
+                    time.sleep(float(getattr(exc, "retry_after", 2.0)))
+                    continue
 
                 info = raw_match.get("info") or {}
                 duration = int(info.get("gameDuration") or 0)
@@ -131,6 +151,12 @@ def crawl_matches(
                     raw_timeline = client.get_match_timeline(norm_region, mid)
                 except RiotNotFoundError:
                     skipped_no_timeline += 1
+                    continue
+                except RiotClientError as exc:
+                    if exc.status_code in {401, 403}:
+                        raise
+                    log.warning("Skipping match %s timeline after Riot error (%s)", mid, exc.code)
+                    time.sleep(float(getattr(exc, "retry_after", 2.0)))
                     continue
 
                 match_obj, participant_objs = parse_riot_match(raw_match, norm_region)
