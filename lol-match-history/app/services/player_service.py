@@ -96,11 +96,11 @@ def get_player_by_riot_id(
     clean_name = (game_name or "").strip()
     clean_tag = (tag_line or "").strip()
     has_control = any(ord(ch) < 32 or ord(ch) == 127 for ch in (game_name or "") + (tag_line or ""))
-    if has_control or not clean_name or len(clean_name) > 16 or not clean_tag or len(clean_tag) > 4:
+    if has_control or not clean_name or len(clean_name) > 16 or not clean_tag or len(clean_tag) > 5:
         raise ApiError(
             400,
             "INVALID_RIOT_ID",
-            "gameName (1-16 chars) and tagLine (1-4 chars) are required and must not contain control characters.",
+            "gameName (1-16 chars) and tagLine (1-5 chars) are required and must not contain control characters.",
         )
 
     r = get_redis()

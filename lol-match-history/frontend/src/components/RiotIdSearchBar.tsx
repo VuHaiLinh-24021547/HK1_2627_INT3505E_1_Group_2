@@ -35,8 +35,8 @@ export function RiotIdSearchBar({
 
     const gameName = raw.slice(0, hashIdx).trim();
     const tagLine = raw.slice(hashIdx + 1).trim();
-    if (!gameName || gameName.length > 16 || !tagLine || tagLine.length > 4) {
-      setValidationError("GameName tối đa 16 ký tự và TagLine tối đa 4 ký tự.");
+    if (!gameName || gameName.length > 16 || !tagLine || tagLine.length > 5) {
+      setValidationError("GameName tối đa 16 ký tự và TagLine tối đa 5 ký tự.");
       return;
     }
 
