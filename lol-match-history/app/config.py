@@ -33,6 +33,8 @@ class Config:
     JSON_SORT_KEYS = False
     API_VERSION = "1.0.0"
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+    LOG_TO_DB = os.getenv("LOG_TO_DB", "true").lower() in {"1", "true", "yes"}
+    LOG_DB_LEVEL = os.getenv("LOG_DB_LEVEL", "INFO").upper()
     PROBLEM_TYPE_BASE = os.getenv("PROBLEM_TYPE_BASE", "https://lol-match-history.local/errors/")
 
     SQLALCHEMY_DATABASE_URI = os.getenv(
@@ -108,6 +110,7 @@ class DevLiteConfig(Config):
 class TestConfig(Config):
     TESTING = True
     LOG_LEVEL = "WARNING"
+    LOG_TO_DB = False
     SECRET_KEY = "test-secret-key"
     RIOT_API_KEY = ""
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"

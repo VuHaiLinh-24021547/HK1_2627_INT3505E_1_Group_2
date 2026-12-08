@@ -8,11 +8,13 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
     SmallInteger,
     String,
+    Text,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -142,4 +144,31 @@ class StaticAsset(db.Model):
     spells_jsonb: Mapped[dict] = mapped_column(JSONBType, nullable=False)
     synced_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
+    )
+
+
+class AppLog(db.Model):
+    __tablename__ = "app_logs"
+
+    id: Mapped[int] = mapped_column(
+        Integer().with_variant(BigInteger(), "postgresql"), primary_key=True, autoincrement=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
+    )
+    level: Mapped[str] = mapped_column(String(16), nullable=False)
+    logger_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    path: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status_code: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    subject: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    exc_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        Index("idx_app_logs_created_at", created_at.desc()),
+        Index("idx_app_logs_level_created", "level", created_at.desc()),
+        Index("idx_app_logs_trace_id", "trace_id"),
     )

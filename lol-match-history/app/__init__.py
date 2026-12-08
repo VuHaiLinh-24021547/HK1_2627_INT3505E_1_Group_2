@@ -86,7 +86,11 @@ def create_app(config_name: str | None = None) -> Flask:
             request.path,
             response.status_code,
             duration_ms,
-            extra={"trace_id": trace_id or "-"},
+            extra={
+                "trace_id": trace_id or "-",
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+            },
         )
         return response
 

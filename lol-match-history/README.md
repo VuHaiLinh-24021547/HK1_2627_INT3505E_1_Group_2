@@ -31,8 +31,8 @@ lol-match-history/
 │   ├── constants.py         # Hằng số dùng chung & Redis key prefixes
 │   ├── exceptions.py        # Lỗi miền ứng dụng ApiError (tách khỏi tầng HTTP)
 │   ├── extensions.py        # SQLAlchemy, Flask-Migrate, Redis / FakeRedis
-│   ├── logging_config.py    # Cấu hình basic logging & TraceIdFilter theo từng request
-│   ├── models.py            # ORM Models (players, matches, match_participants, match_timelines, static_assets)
+│   ├── logging_config.py    # Cấu hình logging vào database (app_logs) & TraceIdFilter
+│   ├── models.py            # ORM Models (players, matches, match_participants, match_timelines, static_assets, app_logs)
 │   ├── api/
 │   │   ├── __init__.py      # Blueprint /api/v1 & Swagger UI
 │   │   ├── auth.py          # Xác thực JWT RS256/ES256, scope & Redis jti revocation
@@ -89,93 +89,170 @@ lol-match-history/
 
 ---
 
-## Yêu cầu & Cài đặt
+## 1. Yêu cầu & Cài đặt
 
 - Python `3.11+`
 - Node.js `20+` & `npm` *(cho giao diện Frontend Next.js 15)*
-- PostgreSQL `15+` & Redis `7+` *(tùy chọn — mặc định chế độ `devlite` dùng SQLite + `fakeredis`)*
+- Docker *(hoặc PostgreSQL `15+` & Redis `7+` cài trực tiếp — tùy chọn nếu chỉ chạy chế độ `devlite`)*
+
+### Backend (Flask)
 
 ```bash
 cd lol-match-history
 
-# 1. Tạo và kích hoạt virtual environment
+# Tạo và kích hoạt virtual environment
 python3 -m venv .venv
 source .venv/bin/activate
 
-# 2. Cài đặt dependencies
+# Cài đặt dependencies
 pip install -r requirements.txt
+```
 
-# 3. Tạo file .env từ file mẫu và điền SECRET_KEY, OAUTH_CLIENTS (và RIOT_API_KEY nếu gọi Riot API thật)
-cp .env.example .env
+### Frontend (Next.js 15)
+
+```bash
+cd lol-match-history/frontend
+npm install
 ```
 
 ---
 
-## Chạy ứng dụng (Local)
+## 2. Cấu hình môi trường
 
-### 1. Chế độ `devlite` (Mặc định — không cần Postgres/Redis)
-
-```bash
-# Khởi tạo / cập nhật schema database (instance/devlite.db)
-flask --app "app:create_app('devlite')" db upgrade
-
-# (Tùy chọn) Seed dữ liệu mẫu offline để test nhanh không cần Riot API Key
-flask --app "app:create_app('devlite')" seed-demo
-
-# Chạy Flask development server
-flask --app "app:create_app('devlite')" run --debug
-```
-
-### 2. Chế độ `dev` (PostgreSQL + Redis + RQ)
-
-1. **Khởi động PostgreSQL và Redis** (nếu chưa chạy — tránh lỗi `Connection refused` ở cổng `5432`):
+### Backend (`.env`)
 
 ```bash
-# Cách A: Dịch vụ cài trực tiếp trên Linux
-sudo systemctl start postgresql redis-server
-sudo -u postgres psql -c "ALTER USER postgres WITH PASSWORD 'postgres';"
-sudo -u postgres createdb lol_match_history
-
-# Cách B: Chạy nhanh bằng Docker
-sudo docker run -d --name rift-pg -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=lol_match_history -p 5432:5432 postgres:15
-sudo docker run -d --name rift-redis -p 6379:6379 redis:7
+cd lol-match-history
+cp .env.example .env
 ```
 
-2. **Cấu hình `.env`** với `APP_ENV=dev`, `DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/lol_match_history`, `REDIS_URL=redis://localhost:6379/0`, `SECRET_KEY`, `OAUTH_CLIENTS`, `RIOT_API_KEY`.
+Mở `.env` và điền tối thiểu các giá trị bắt buộc:
+- `APP_ENV`: `devlite` (SQLite + FakeRedis) hoặc `dev` / `prod` (PostgreSQL + Redis).
+- `SECRET_KEY`: chuỗi bí mật ngẫu nhiên mạnh.
+- `OAUTH_CLIENTS`: JSON định nghĩa `client_id`, `secret` và `scopes` (xem mẫu trong `.env.example`).
+- `RIOT_API_KEY`: API key của Riot *(nếu muốn đồng bộ dữ liệu thật từ Riot API)*.
 
-3. **Chạy migration, Flask server và RQ Worker:**
-
-```bash
-# Tạo bảng trên PostgreSQL
-flask --app app:create_app db upgrade
-
-# Terminal 1: Chạy Flask API server
-flask --app app:create_app run --debug
-
-# Terminal 2: Chạy RQ worker xử lý hàng đợi "sync" (bắt buộc khi SYNC_MODE=rq)
-rq worker --url redis://localhost:6379/0 sync
-```
-
-### 3. Chạy Frontend Next.js 15 + BFF Proxy (`/api/lol/*`)
-
-Sau khi Flask backend đã chạy ở cổng `5000`:
+### Frontend BFF (`frontend/.env.local`)
 
 ```bash
 cd lol-match-history/frontend
-
-# 1. Cài đặt dependencies
-npm install
-
-# 2. Tạo file .env.local (điền BACKEND_CLIENT_SECRET khớp với OAUTH_CLIENTS của backend)
 cp .env.example .env.local
+```
 
-# 3. Chạy Next.js dev server (mặc định http://localhost:3000)
+Điền `BACKEND_CLIENT_SECRET` khớp với `secret` của `demo-client` trong `OAUTH_CLIENTS` ở backend.
+
+---
+
+## 3. Chạy Database & Migration
+
+### Cách A: Chế độ `devlite` (SQLite + FakeRedis — nhanh, không cần Docker)
+
+```bash
+cd lol-match-history
+source .venv/bin/activate
+
+# Khởi tạo / cập nhật toàn bộ bảng vào instance/devlite.db
+flask --app "app:create_app('devlite')" db upgrade
+```
+
+### Cách B: Chế độ `dev` / `prod` (PostgreSQL + Redis)
+
+1. **Khởi động PostgreSQL & Redis:**
+
+```bash
+# Chạy mới bằng Docker
+docker run -d --name rift-pg -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=lol_match_history -p 5432:5432 postgres:15
+docker run -d --name rift-redis -p 6379:6379 redis:7
+
+# Nếu container đã tồn tại từ lần chạy trước (đang dừng), chỉ cần start lại:
+docker start rift-pg rift-redis
+```
+
+*(Hoặc nếu dùng PostgreSQL/Redis cài trực tiếp trên Linux: `sudo systemctl start postgresql redis-server`.)*
+
+2. **Cập nhật `.env` trỏ tới Postgres & Redis:**
+
+```env
+APP_ENV=dev
+DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/lol_match_history
+REDIS_URL=redis://localhost:6379/0
+```
+
+3. **Chạy Alembic migration để tạo/cập nhật bảng:**
+
+```bash
+cd lol-match-history
+source .venv/bin/activate
+flask --app app:create_app db upgrade
+```
+
+---
+
+## 4. Seed dữ liệu & Huấn luyện ML Model
+
+```bash
+cd lol-match-history
+source .venv/bin/activate
+
+# (DevLite) Seed dữ liệu demo: 1 player + 10 trận + timeline + static catalog
+flask --app "app:create_app('devlite')" seed-demo
+
+# (Dev/Postgres) Seed dữ liệu demo lên PostgreSQL
+flask --app app:create_app seed-demo
+
+# Xóa toàn bộ dữ liệu demo khi cần reset
+flask --app app:create_app clear-demo
+```
+
+*(Tùy chọn — dùng dữ liệu thật từ Riot API & huấn luyện LightGBM):*
+
+```bash
+# Thu thập trận đấu xếp hạng thật kèm timeline từ Riot API
+flask --app app:create_app crawl-matches --region vn2 --target 50
+
+# Huấn luyện mô hình LightGBM Win Probability và lưu ra instance/ml/win_prob_model.pkl
+flask --app app:create_app train-win-model
+```
+
+---
+
+## 5. Khởi động Service
+
+### Chế độ `devlite` (1 terminal backend + 1 terminal frontend)
+
+```bash
+# Terminal 1: Flask API server (http://127.0.0.1:5000)
+cd lol-match-history && source .venv/bin/activate
+flask --app "app:create_app('devlite')" run --debug
+
+# Terminal 2: Next.js Frontend + BFF Proxy (http://localhost:3000)
+cd lol-match-history/frontend
 npm run dev
 ```
 
-Truy cập ứng dụng tại `http://localhost:3000`.
+### Chế độ `dev` (PostgreSQL + Redis + RQ Worker)
 
-**Biến môi trường Frontend BFF (`frontend/.env.local`, chỉ đọc ở server-side, không dùng `NEXT_PUBLIC_`):**
+```bash
+# Terminal 1: Flask API server
+cd lol-match-history && source .venv/bin/activate
+flask --app app:create_app run --debug
+
+# Terminal 2: RQ worker xử lý hàng đợi "sync" (bắt buộc khi SYNC_MODE=rq)
+cd lol-match-history && source .venv/bin/activate
+rq worker --url redis://localhost:6379/0 sync
+
+# Terminal 3: Next.js Frontend + BFF Proxy
+cd lol-match-history/frontend
+npm run dev
+```
+
+### Tài liệu API (Swagger UI)
+
+Sau khi backend khởi động:
+- **Swagger UI:** `http://127.0.0.1:5000/api/v1/docs/` (hoặc `http://127.0.0.1:5000/docs`)
+- **OpenAPI YAML:** `http://127.0.0.1:5000/api/v1/openapi.yaml`
+
+### Biến môi trường Frontend BFF (`frontend/.env.local`, chỉ đọc ở server-side)
 
 | Biến | Mặc định | Mô tả |
 | :--- | :--- | :--- |
@@ -185,36 +262,29 @@ Truy cập ứng dụng tại `http://localhost:3000`.
 | `BACKEND_OAUTH_SCOPES` | `players:read players:sync matches:read static:read` | Danh sách scope yêu cầu khi cấp JWT `RS256` |
 | `BFF_ALLOWED_ORIGINS` | *(tùy chọn)* | Danh sách origin cho phép CORS (phân tách bằng dấu phẩy) |
 
-### Các lệnh Flask CLI hỗ trợ
+---
+
+## 6. Logging vào Database (`app_logs`) & Truy vết (`X-Trace-Id`)
+
+Log ứng dụng (`app.*`, bao gồm access log `app.http` và exception stack trace) được ghi trực tiếp vào bảng **`app_logs`** trong database qua `DatabaseLogHandler` (không in log ứng dụng ra `stdout` terminal), kèm `trace_id` khớp với header `X-Trace-Id` và trường `traceId` trong lỗi RFC 9457.
 
 ```bash
-# Tạo dữ liệu demo (1 player + 10 trận + timeline + static catalog)
-flask --app "app:create_app('devlite')" seed-demo
+# Xem 20 dòng log mới nhất trên PostgreSQL (Docker)
+docker exec -it rift-pg psql -U postgres -d lol_match_history -c \
+  "SELECT id, created_at, level, method, path, status_code, duration_ms, subject, trace_id, message FROM app_logs ORDER BY id DESC LIMIT 20;"
 
-# Thu thập trận đấu xếp hạng thật kèm timeline từ Riot API
-flask --app "app:create_app('devlite')" crawl-matches --region vn2 --target 50
+# Xem log trên SQLite (devlite)
+sqlite3 instance/devlite.db \
+  "SELECT id, created_at, level, method, path, status_code, message FROM app_logs ORDER BY id DESC LIMIT 20;"
 
-# Huấn luyện mô hình LightGBM Win Probability và lưu ra instance/ml/win_prob_model.pkl
-flask --app "app:create_app('devlite')" train-win-model
-```
-
-### Tài liệu API (Swagger UI)
-
-Sau khi khởi động server, truy cập:
-- Swagger UI: `http://127.0.0.1:5000/api/v1/docs/` (hoặc `http://127.0.0.1:5000/docs`)
-- OpenAPI YAML: `http://127.0.0.1:5000/api/v1/openapi.yaml`
-
-### Logging & Truy vết (`X-Trace-Id`)
-
-Log được xuất ra `stdout` theo định dạng `%(asctime)s %(levelname)s [%(name)s] trace=%(trace_id)s %(message)s` (tự động gắn `trace_id` khớp với header `X-Trace-Id` và trường `traceId` trong lỗi RFC 9457, không ghi lộ Bearer token hay API key):
-
-```bash
-# Chạy kèm mức log chi tiết hơn và lưu đồng thời ra file instance/app.log
-LOG_LEVEL=DEBUG flask --app "app:create_app('devlite')" run --debug 2>&1 | tee -a instance/app.log
-
-# Theo dõi realtime hoặc lọc log theo traceId
-tail -f instance/app.log
-grep "trace=<trace_id>" instance/app.log
+# Hoặc dùng flask shell (áp dụng cho cả Postgres & SQLite)
+flask --app app:create_app shell -c "
+from sqlalchemy import select
+from app.extensions import db
+from app.models import AppLog
+for r in db.session.execute(select(AppLog).order_by(AppLog.id.desc()).limit(20)).scalars():
+    print(r.created_at, r.level, r.method, r.path, r.status_code, r.trace_id, r.message)
+"
 ```
 
 ---
@@ -225,6 +295,8 @@ grep "trace=<trace_id>" instance/app.log
 | :--- | :--- | :--- |
 | `APP_ENV` | `devlite` | Chọn cấu hình: `devlite`, `dev`, `test`, `prod` |
 | `LOG_LEVEL` | `INFO` (`WARNING` ở `test`) | Mức độ log hệ thống (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `LOG_TO_DB` | `true` (`false` ở `test`) | Bật/tắt ghi log vào bảng `app_logs` trong database |
+| `LOG_DB_LEVEL` | `INFO` | Mức log tối thiểu được lưu vào bảng `app_logs` |
 | `SECRET_KEY` | *(bắt buộc trong `.env`)* | Khóa ký HMAC cho cursor pagination (không commit lên Git) |
 | `OAUTH_CLIENTS` | `{}` | Chuỗi JSON ánh xạ `client_id` → `{secret, scopes}` (xem `.env.example`) |
 | `DATABASE_URL` | `sqlite:///instance/devlite.db` | Chuỗi kết nối SQLAlchemy |
@@ -260,12 +332,13 @@ grep "trace=<trace_id>" instance/app.log
 
 ---
 
-## Kiểm thử (Testing)
+## 7. Chạy Test & Kiểm tra chất lượng
 
 ```bash
 cd lol-match-history
+source .venv/bin/activate
 
-# Chạy toàn bộ unit & integration tests backend (90 tests)
+# Chạy toàn bộ unit & integration tests backend (107 tests)
 pytest
 
 # Kiểm tra độ phủ mã nguồn theo ngưỡng nghiệm thu (>= 85%)
