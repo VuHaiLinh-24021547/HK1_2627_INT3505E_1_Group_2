@@ -45,7 +45,7 @@ def problem_response(
     if errors:
         body["errors"] = errors
     body.update({k: v for k, v in extensions.items() if v is not None})
-    resp = Response(json.dumps(body), status=status, mimetype=PROBLEM_JSON)
+    resp = Response(json.dumps(body) + "\n", status=status, mimetype=PROBLEM_JSON)
     for k, v in (headers or {}).items():
         resp.headers[k] = v
     return resp
