@@ -4,16 +4,18 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Literal
 
-from flask import current_app, jsonify, request
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from flask import current_app, jsonify
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, case, func, or_, select
 
+from ..constants import INT32_MAX
 from ..extensions import db
 from ..models import Match, MatchParticipant, Player
 from ..services.player_service import get_player_by_riot_id
 from . import api_v1
 from .auth import require_scopes
-from .errors import ApiError, pydantic_errors
+from .common import extract_keystone, format_riot_id, validate_puuid, validate_query_params
+from .errors import ApiError
 from .pagination import decode_cursor, encode_cursor
 
 
@@ -22,31 +24,9 @@ class MatchListQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     cursor: str | None = Field(default=None, max_length=512)
     limit: int = Field(default=20, ge=1, le=50)
-    queueId: int | None = Field(default=None, ge=0)
-    championId: int | None = Field(default=None, ge=1)
+    queueId: int | None = Field(default=None, ge=0, le=INT32_MAX)
+    championId: int | None = Field(default=None, ge=1, le=INT32_MAX)
     sort: Literal["-gameCreation"] = "-gameCreation"
-
-
-def _format_riot_id(name: str | None, tag: str | None) -> str | None:
-    if name and tag:
-        return f"{name}#{tag}"
-    return name
-
-
-def _extract_keystone(runes: dict | list | None) -> int | None:
-    """Lấy ID ngọc siêu cấp từ cấu trúc rút gọn hoặc cấu trúc Riot Match-V5."""
-    if not isinstance(runes, dict):
-        return None
-    if "keystoneId" in runes and runes["keystoneId"] is not None:
-        return int(runes["keystoneId"])
-    styles = runes.get("styles")
-    if isinstance(styles, list) and styles:
-        selections = styles[0].get("selections") if isinstance(styles[0], dict) else None
-        if isinstance(selections, list) and selections and isinstance(selections[0], dict):
-            perk = selections[0].get("perk")
-            if perk is not None:
-                return int(perk)
-    return None
 
 
 @api_v1.get("/regions/<region>/players/<game_name>/<tag_line>")
@@ -60,30 +40,12 @@ def get_player_profile(region: str, game_name: str, tag_line: str):
 @require_scopes("matches:read")
 def list_player_matches(puuid: str):
     """Trả về lịch sử đấu phân trang cursor, lọc và thống kê tổng hợp của người chơi."""
+    validate_puuid(puuid)
     player = db.session.get(Player, puuid)
     if player is None:
         raise ApiError(404, "PLAYER_NOT_FOUND", f"Player '{puuid}' does not exist.")
 
-    # Từ chối query param truyền lặp lại (VD: ?limit=5&limit=10)
-    args: dict[str, str] = {}
-    for key in request.args:
-        vals = request.args.getlist(key)
-        if len(vals) > 1:
-            raise ApiError(400, "DUPLICATE_QUERY_PARAMETER", f"Query parameter '{key}' was supplied more than once.")
-        args[key] = vals[0]
-    try:
-        q = MatchListQuery.model_validate(args)
-    except ValidationError as exc:
-        errs = pydantic_errors(exc)
-        unknown = [e["field"] for e in errs if e["code"] == "extra_forbidden"]
-        if unknown:
-            raise ApiError(
-                400,
-                "UNSUPPORTED_QUERY_PARAMETER",
-                f"Unsupported query parameter(s): {', '.join(unknown)}.",
-                errors=errs,
-            ) from None
-        raise ApiError(400, "INVALID_QUERY_PARAMETER", "One or more query parameters are invalid.", errors=errs) from None
+    q = validate_query_params(MatchListQuery)
 
     # Bộ lọc chung dùng cho cả summary và truy vấn phân trang
     filters = [MatchParticipant.puuid == puuid]
@@ -171,7 +133,7 @@ def list_player_matches(puuid: str):
                     "teamId": p.team_id,
                     "championId": p.champion_id,
                     "teamPosition": p.team_position,
-                    "riotId": _format_riot_id(p.riot_id_name, p.riot_id_tagline),
+                    "riotId": format_riot_id(p.riot_id_name, p.riot_id_tagline),
                 }
             )
 
@@ -187,7 +149,7 @@ def list_player_matches(puuid: str):
                 "patch": match.patch_version,
                 "player": {
                     "puuid": mp.puuid,
-                    "riotId": _format_riot_id(mp.riot_id_name, mp.riot_id_tagline),
+                    "riotId": format_riot_id(mp.riot_id_name, mp.riot_id_tagline),
                     "teamId": mp.team_id,
                     "teamPosition": mp.team_position,
                     "championId": mp.champion_id,
@@ -203,7 +165,7 @@ def list_player_matches(puuid: str):
                     "visionScore": mp.vision_score,
                     "items": list(mp.items_jsonb or []),
                     "spells": list(mp.spells_jsonb or []),
-                    "keystoneId": _extract_keystone(mp.runes_jsonb),
+                    "keystoneId": extract_keystone(mp.runes_jsonb),
                 },
                 "participants": participants_by_match.get(match.match_id, []),
             }

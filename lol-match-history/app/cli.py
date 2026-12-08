@@ -490,13 +490,56 @@ def register_cli(app: Flask) -> None:
             f"{counts['staticAssets']} static catalogs."
         )
 
+    @app.cli.command("clear-demo")
+    def clear_demo_command() -> None:
+        """Delete seeded demo player (Player1#VN2 / demo-puuid) and its demo matches from DB & Redis."""
+        from .extensions import get_redis
+
+        demo_match_ids = [f"VN2_49281726{i}" for i in range(10)]
+        deleted_participants = (
+            db.session.query(MatchParticipant)
+            .filter((MatchParticipant.puuid == DEMO_PUUID) | (MatchParticipant.match_id.in_(demo_match_ids)))
+            .delete(synchronize_session=False)
+        )
+        deleted_timelines = (
+            db.session.query(MatchTimeline)
+            .filter(MatchTimeline.match_id.in_(demo_match_ids))
+            .delete(synchronize_session=False)
+        )
+        deleted_matches = (
+            db.session.query(Match)
+            .filter(Match.match_id.in_(demo_match_ids))
+            .delete(synchronize_session=False)
+        )
+        deleted_players = (
+            db.session.query(Player)
+            .filter((Player.puuid == DEMO_PUUID) | ((Player.game_name == "Player1") & (Player.tag_line == "VN2")))
+            .delete(synchronize_session=False)
+        )
+        db.session.commit()
+        try:
+            r = get_redis()
+            r.delete("player:riotid:vn2:player1:vn2", f"sync:cooldown:{DEMO_PUUID}")
+        except Exception:
+            pass
+        click.echo(
+            f"Cleared demo data: {deleted_players} players, {deleted_matches} matches, "
+            f"{deleted_participants} participants, {deleted_timelines} timelines."
+        )
+
     @app.cli.command("crawl-matches")
     @click.option("--region", default="vn2", show_default=True, help="Riot platform region.")
-    @click.option("--target", default=200, type=int, show_default=True, help="Target number of new matches.")
-    @click.option("--queue-id", default=420, type=int, show_default=True, help="Queue ID filter (420=Ranked Solo).")
+    @click.option("--target", default=200, type=click.IntRange(min=1), show_default=True, help="Target number of new matches.")
+    @click.option("--queue-id", default=420, type=click.IntRange(min=0), show_default=True, help="Queue ID filter (420=Ranked Solo).")
     @click.option("--seed", default=None, help="Optional seed Riot ID in GameName#TagLine format.")
-    @click.option("--tier", default="challenger", show_default=True, help="Apex tier when --seed is omitted.")
-    @click.option("--matches-per-player", default=20, type=int, show_default=True, help="Match IDs fetched per player.")
+    @click.option(
+        "--tier",
+        default="challenger",
+        type=click.Choice(["challenger", "grandmaster", "master"], case_sensitive=False),
+        show_default=True,
+        help="Apex tier when --seed is omitted.",
+    )
+    @click.option("--matches-per-player", default=20, type=click.IntRange(min=1, max=100), show_default=True, help="Match IDs fetched per player.")
     def crawl_matches_command(
         region: str,
         target: int,
@@ -525,7 +568,7 @@ def register_cli(app: Flask) -> None:
 
     @app.cli.command("train-win-model")
     @click.option("--output", default=None, help="Optional output path for win_prob_model.pkl.")
-    @click.option("--min-matches", default=6, type=int, show_default=True, help="Minimum matches required.")
+    @click.option("--min-matches", default=6, type=click.IntRange(min=1), show_default=True, help="Minimum matches required.")
     def train_win_model_command(output: str | None, min_matches: int) -> None:
         """Train LightGBM win probability model with Leave-One-Match-Out statistics."""
         from .ml.model import train_win_probability_model

@@ -11,12 +11,12 @@ import httpx
 from flask import current_app
 from sqlalchemy import select
 
-from ..api.errors import ApiError
+from ..exceptions import ApiError
 from ..extensions import db, get_redis
 from ..models import StaticAsset
 
-_PATCH_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
-_LANG_RE = re.compile(r"^[a-z]{2}_[A-Z]{2}$")
+_PATCH_RE = re.compile(r"^\d{1,4}\.\d{1,4}(?:\.\d{1,4})?\Z")
+_LANG_RE = re.compile(r"^[a-z]{2}_[A-Z]{2}\Z")
 
 DDRAGON_LATEST_KEY = "ddragon:latest_patch"
 DDRAGON_VERSIONS_KEY = "ddragon:versions"
@@ -169,8 +169,9 @@ def _find_db_asset_for_patch(patch: str, lang: str) -> StaticAsset | None:
 
 def resolve_patch(patch: str, lang: str = "vi_VN", http_client: httpx.Client | None = None) -> str:
     """Validate and resolve `latest` or `X.Y` patch string to a concrete Data Dragon patch version."""
-    clean_patch = (patch or "").strip()
-    if clean_patch != "latest" and not _PATCH_RE.match(clean_patch):
+    raw_patch = patch or ""
+    clean_patch = raw_patch.strip()
+    if raw_patch != clean_patch or (clean_patch != "latest" and not _PATCH_RE.match(clean_patch)):
         raise ApiError(400, "INVALID_PATCH", f"Patch '{patch}' must be 'latest' or 'X.Y(.Z)'.")
 
     r = get_redis()

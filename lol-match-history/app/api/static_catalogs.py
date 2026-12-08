@@ -5,15 +5,16 @@ from datetime import timezone
 from typing import Literal
 
 from flask import Response, current_app, jsonify, request
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import and_, or_, select, tuple_
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select, tuple_
 
 from ..extensions import db
 from ..models import StaticAsset
 from ..services.ddragon_service import compute_etag, get_static_catalog
 from . import api_v1
 from .auth import require_scopes
-from .errors import ApiError, pydantic_errors
+from .common import validate_query_params
+from .errors import ApiError
 from .pagination import decode_cursor, encode_cursor
 
 _CATEGORIES = ("champions", "items", "runes", "spells")
@@ -33,28 +34,6 @@ class StaticCatalogDetailQuery(BaseModel):
     category: Literal["all", "champions", "items", "runes", "spells"] = "all"
     cursor: str | None = Field(default=None, max_length=512)
     limit: int | None = Field(default=None, ge=1, le=500)
-
-
-def _validate_query(model_cls: type[BaseModel]):
-    args: dict[str, str] = {}
-    for key in request.args:
-        vals = request.args.getlist(key)
-        if len(vals) > 1:
-            raise ApiError(400, "DUPLICATE_QUERY_PARAMETER", f"Query parameter '{key}' was supplied more than once.")
-        args[key] = vals[0]
-    try:
-        return model_cls.model_validate(args)
-    except ValidationError as exc:
-        errs = pydantic_errors(exc)
-        unknown = [e["field"] for e in errs if e["code"] == "extra_forbidden"]
-        if unknown:
-            raise ApiError(
-                400,
-                "UNSUPPORTED_QUERY_PARAMETER",
-                f"Unsupported query parameter(s): {', '.join(unknown)}.",
-                errors=errs,
-            ) from None
-        raise ApiError(400, "INVALID_QUERY_PARAMETER", "One or more query parameters are invalid.", errors=errs) from None
 
 
 def _iso_utc(dt) -> str:
@@ -83,7 +62,7 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
 @api_v1.get("/static-catalogs")
 @require_scopes("static:read")
 def list_static_catalogs():
-    q = _validate_query(StaticCatalogListQuery)
+    q = validate_query_params(StaticCatalogListQuery)
     secret = current_app.config["SECRET_KEY"]
 
     meta_stmt = select(StaticAsset.patch_version, StaticAsset.lang, StaticAsset.synced_at)
@@ -162,7 +141,7 @@ def list_static_catalogs():
 @api_v1.get("/static-catalogs/<patch>")
 @require_scopes("static:read")
 def get_static_catalog_endpoint(patch: str):
-    q = _validate_query(StaticCatalogDetailQuery)
+    q = validate_query_params(StaticCatalogDetailQuery)
     catalog = get_static_catalog(patch, lang=q.lang)
 
     active_cats = _CATEGORIES if q.category == "all" else (q.category,)

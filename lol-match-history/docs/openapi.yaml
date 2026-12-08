@@ -119,6 +119,14 @@ paths:
         "200":
           description: Đã xử lý yêu cầu thu hồi token
           headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+            Pragma:
+              schema:
+                type: string
+                example: no-cache
             X-Trace-Id:
               $ref: "#/components/headers/XTraceId"
           content:
@@ -129,6 +137,116 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/UnauthorizedBasic"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+
+  /oauth/google/login:
+    get:
+      tags: [OAuth]
+      summary: Bắt đầu đăng nhập Google OAuth 2.0 / OIDC (Production)
+      description: |
+        Sinh `state` và `nonce` (lưu trên Redis với TTL `GOOGLE_STATE_TTL_SEC`) để chống CSRF/replay,
+        sau đó chuyển hướng `302` tới trang đăng nhập Google. Truyền `?mode=json` để nhận JSON chứa `authorizationUrl`.
+      operationId: googleOAuthLogin
+      security: []
+      parameters:
+        - name: mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [redirect, json]
+          description: Đặt `json` để nhận URL đăng nhập dạng JSON thay vì redirect 302.
+        - name: next
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uri
+          description: URL callback của Frontend (thuộc `OAUTH_ALLOWED_NEXT_ORIGINS`) để tự động chuyển hướng kèm ticket dùng 1 lần.
+      responses:
+        "200":
+          description: URL ủy quyền Google (khi `mode=json`)
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/XTraceId"
+        "302":
+          description: Chuyển hướng tới trang đăng nhập Google OAuth
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: Thiếu cấu hình `GOOGLE_CLIENT_ID`
+
+  /oauth/google/callback:
+    get:
+      tags: [OAuth]
+      summary: Callback Google OAuth 2.0 đổi mã `code` lấy Google ID Token
+      description: |
+        Kiểm tra `state` trên Redis, đổi `code` lấy `id_token` từ Google, xác thực chữ ký RS256 qua Google JWKS
+        (`https://www.googleapis.com/oauth2/v3/certs`) và đối chiếu `nonce`. Nếu có `next` gắn với `state`,
+        tự động chuyển hướng `302` về Frontend kèm `ticket` dùng 1 lần; ngược lại trả JSON chứa `access_token`.
+      operationId: googleOAuthCallback
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Đăng nhập Google thành công, trả về Bearer ID Token và thông tin user
+          headers:
+            X-Trace-Id:
+              $ref: "#/components/headers/XTraceId"
+        "302":
+          description: Chuyển hướng về Frontend callback kèm one-time `ticket`
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          description: Lỗi trao đổi mã `code` với Google Token Endpoint
+
+  /oauth/google/exchange:
+    post:
+      tags: [OAuth]
+      summary: Đổi one-time OAuth handoff ticket lấy Google ID Token (Server-to-Server BFF)
+      operationId: googleOAuthExchangeTicket
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ticket]
+              additionalProperties: false
+              properties:
+                ticket:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+      responses:
+        "200":
+          description: Trả về Google ID Token và thông tin user, đồng thời hủy ticket ngay lập tức
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "415":
@@ -158,7 +276,7 @@ paths:
           schema:
             type: string
             minLength: 1
-            maxLength: 64
+            maxLength: 16
           example: Player1
         - name: tagLine
           in: path
@@ -166,7 +284,7 @@ paths:
           schema:
             type: string
             minLength: 1
-            maxLength: 16
+            maxLength: 5
           example: VN2
       responses:
         "200":
@@ -206,7 +324,9 @@ paths:
           required: true
           schema:
             type: string
+            minLength: 1
             maxLength: 78
+            pattern: "^[A-Za-z0-9_-]{1,78}$"
           example: demo-puuid-player1-vn2-00000000000000000000000000000000000000000001
         - name: Idempotency-Key
           in: header
@@ -272,6 +392,9 @@ paths:
           required: true
           schema:
             type: string
+            minLength: 1
+            maxLength: 64
+            pattern: "^[A-Za-z0-9_-]{1,64}$"
       responses:
         "200":
           description: Thông tin trạng thái job
@@ -282,6 +405,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SyncJob"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -302,7 +427,9 @@ paths:
           required: true
           schema:
             type: string
+            minLength: 1
             maxLength: 78
+            pattern: "^[A-Za-z0-9_-]{1,78}$"
         - name: cursor
           in: query
           required: false
@@ -325,6 +452,7 @@ paths:
           schema:
             type: integer
             minimum: 0
+            maximum: 2147483647
         - name: championId
           in: query
           required: false
@@ -332,6 +460,7 @@ paths:
           schema:
             type: integer
             minimum: 1
+            maximum: 2147483647
         - name: sort
           in: query
           required: false
@@ -390,6 +519,7 @@ paths:
             type: string
             minLength: 1
             maxLength: 78
+            pattern: "^[A-Za-z0-9_-]{1,78}$"
       responses:
         "200":
           description: Chi tiết hậu trận và dữ liệu phân tích
@@ -943,6 +1073,7 @@ components:
         queueId:
           type: integer
           minimum: 0
+          maximum: 2147483647
           nullable: true
           example: 420
 

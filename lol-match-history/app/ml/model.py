@@ -287,24 +287,21 @@ def analyze_match_review(
     frame_rows = extract_match_frames_dataset(match, participants, timeline, stats_store, leave_one_out=False)
     frame_probs = _predict_blue_probs([r["state"] for r in frame_rows], model)
 
+    eff_focus_puuid = focus_player.puuid if focus_player is not None else None
+
     win_prob_frames: list[dict[str, Any]] = []
-    prev_focus_prob = _to_focus_prob(initial_wr)
-    cum_impact = 0.0
     for row, blue_p in zip(frame_rows, frame_probs):
         blue_pct = round(blue_p * 100.0, 1)
         focus_pct = _to_focus_prob(blue_p)
-        delta = round(focus_pct - prev_focus_prob, 1) if row["minute"] > 0 else 0.0
-        cum_impact = round(focus_pct - _to_focus_prob(initial_wr), 1)
         win_prob_frames.append(
             {
                 "minute": row["minute"],
                 "blueWinProb": blue_pct,
                 "focusWinProb": focus_pct,
-                "focusImpactDelta": delta,
-                "focusImpactCumulative": cum_impact,
+                "focusImpactDelta": 0.0,
+                "focusImpactCumulative": 0.0,
             }
         )
-        prev_focus_prob = focus_pct
 
     # Accurate participant lookup by 1..10 id (via timeline puuid or canonical role order)
     pid_to_participant: dict[int, MatchParticipant] = resolve_participant_id_map(participants, timeline=timeline)
@@ -355,6 +352,7 @@ def analyze_match_review(
     event_probs = _predict_blue_probs(after_states, model)
 
     event_timeline: list[dict[str, Any]] = []
+    focus_event_deltas: list[tuple[int, float]] = []
 
     for seq, (ev_idx, blue_before, blue_p) in enumerate(zip(relevant_indices, before_probs, event_probs), start=1):
         ev = events_sorted[ev_idx]
@@ -383,6 +381,53 @@ def analyze_match_review(
         elif killer_team is None and ev.get("type") == "BUILDING_KILL" and ev.get("teamId") in {100, 200}:
             killer_team = 200 if ev["teamId"] == 100 else 100
 
+        # Allocate WPA% swing relative to the acting team
+        team_signed_delta = (
+            prob_delta if (killer_team == focus_team) else (-prob_delta if killer_team in {100, 200} else 0.0)
+        )
+        focus_personal_delta = 0.0
+        if ev.get("type") == "CHAMPION_KILL":
+            if killer_p is not None:
+                share = 0.7 if assist_ids else 1.0
+                delta_val = team_signed_delta * share
+                combat_by_puuid[killer_p.puuid] += delta_val
+                if killer_p.puuid == eff_focus_puuid:
+                    focus_personal_delta += delta_val
+            if assist_ids:
+                per_assist = (team_signed_delta * 0.3) / len(assist_ids)
+                for aid in assist_ids:
+                    ap = pid_to_participant.get(aid)
+                    if ap is not None:
+                        combat_by_puuid[ap.puuid] += per_assist
+                        if ap.puuid == eff_focus_puuid:
+                            focus_personal_delta += per_assist
+            if victim_p is not None:
+                victim_loss = abs(team_signed_delta) * 0.5
+                combat_by_puuid[victim_p.puuid] -= victim_loss
+                if victim_p.puuid == eff_focus_puuid:
+                    focus_personal_delta -= victim_loss
+        elif ev.get("type") in {"ELITE_MONSTER_KILL", "BUILDING_KILL"}:
+            team_members = [p for p in participants if p.team_id == killer_team]
+            if killer_p is not None and killer_p in team_members:
+                killer_share = team_signed_delta * 0.5
+                obj_by_puuid[killer_p.puuid] += killer_share
+                if killer_p.puuid == eff_focus_puuid:
+                    focus_personal_delta += killer_share
+                others = [p for p in team_members if p.puuid != killer_p.puuid]
+                if others:
+                    per_other = (team_signed_delta * 0.5) / len(others)
+                    for op in others:
+                        obj_by_puuid[op.puuid] += per_other
+                        if op.puuid == eff_focus_puuid:
+                            focus_personal_delta += per_other
+            elif team_members:
+                per_member = team_signed_delta / len(team_members)
+                for tm in team_members:
+                    obj_by_puuid[tm.puuid] += per_member
+                    if tm.puuid == eff_focus_puuid:
+                        focus_personal_delta += per_member
+
+        focus_event_deltas.append((ts_ms, focus_personal_delta))
         pt_id = f"pt-{seq}-{ts_ms}"
         pos = ev.get("position")
         ev_entry: dict[str, Any] = {
@@ -393,8 +438,8 @@ def analyze_match_review(
             "blueWinProb": blue_pct,
             "focusWinProb": focus_pct,
             "probDelta": prob_delta,
-            "focusImpactDelta": prob_delta,
-            "focusImpactCumulative": round(focus_pct - _to_focus_prob(initial_wr), 1),
+            "focusImpactDelta": round(focus_personal_delta, 1),
+            "focusImpactCumulative": 0.0,
             "killerTeamId": killer_team,
             "killerChampionId": killer_p.champion_id if killer_p else None,
             "victimChampionId": victim_p.champion_id if victim_p else None,
@@ -402,36 +447,6 @@ def analyze_match_review(
             "position": pos if isinstance(pos, dict) else None,
         }
         event_timeline.append(ev_entry)
-
-        # Allocate WPA% swing relative to the acting team
-        team_signed_delta = (
-            prob_delta if (killer_team == focus_team) else (-prob_delta if killer_team in {100, 200} else 0.0)
-        )
-        if ev.get("type") == "CHAMPION_KILL":
-            if killer_p is not None:
-                share = 0.7 if assist_ids else 1.0
-                combat_by_puuid[killer_p.puuid] += team_signed_delta * share
-            if assist_ids:
-                per_assist = (team_signed_delta * 0.3) / len(assist_ids)
-                for aid in assist_ids:
-                    ap = pid_to_participant.get(aid)
-                    if ap is not None:
-                        combat_by_puuid[ap.puuid] += per_assist
-            if victim_p is not None:
-                combat_by_puuid[victim_p.puuid] -= abs(team_signed_delta) * 0.5
-        elif ev.get("type") in {"ELITE_MONSTER_KILL", "BUILDING_KILL"}:
-            team_members = [p for p in participants if p.team_id == killer_team]
-            if killer_p is not None and killer_p in team_members:
-                obj_by_puuid[killer_p.puuid] += team_signed_delta * 0.5
-                others = [p for p in team_members if p.puuid != killer_p.puuid]
-                if others:
-                    per_other = (team_signed_delta * 0.5) / len(others)
-                    for op in others:
-                        obj_by_puuid[op.puuid] += per_other
-            elif team_members:
-                per_member = team_signed_delta / len(team_members)
-                for tm in team_members:
-                    obj_by_puuid[tm.puuid] += per_member
 
     # Estimate laningImpact from @15m (or nearest frame) gold/cs advantage vs lane opponent
     early_row = min(frame_rows, key=lambda r: abs(r["minute"] - 15))
@@ -455,6 +470,60 @@ def analyze_match_review(
             opp_p = pid_to_participant.get(opp_pid)
             opp_gold = opp_p.gold_earned if opp_p is not None else 11000
             laning_by_puuid[p.puuid] = round((p.gold_earned - opp_gold) / 1000.0, 2)
+
+    # Build focus player's per-minute laning progression (0..15m, then held at @15m laningImpact)
+    focus_pid = next((pid for pid, p in pid_to_participant.items() if p.puuid == eff_focus_puuid), None)
+    focus_opp_pid = (focus_pid + 5 if focus_pid <= 5 else focus_pid - 5) if focus_pid is not None else None
+    focus_final_laning = laning_by_puuid.get(eff_focus_puuid, 0.0) if eff_focus_puuid else 0.0
+    laning_cap_ms = max(early_row["minute"], 1) * 60_000
+    frame_laning_by_min: dict[int, float] = {}
+    for f in timeline.frames_jsonb or []:
+        m = int(f.get("minute") or 0)
+        if m == 0 or focus_pid is None or focus_opp_pid is None:
+            frame_laning_by_min[m] = 0.0
+        elif m <= early_row["minute"]:
+            pf = f.get("participants") or {}
+            fg = int((pf.get(str(focus_pid)) or {}).get("gold") or 0)
+            og = int((pf.get(str(focus_opp_pid)) or {}).get("gold") or 0)
+            frame_laning_by_min[m] = (fg - og) / 300.0
+        else:
+            frame_laning_by_min[m] = focus_final_laning
+
+    def _laning_at_ts(ts_ms: int) -> float:
+        if ts_ms <= 0 or eff_focus_puuid is None:
+            return 0.0
+        if ts_ms >= laning_cap_ms:
+            return focus_final_laning
+        sorted_mins = sorted(frame_laning_by_min)
+        if not sorted_mins:
+            return 0.0
+        m_float = ts_ms / 60_000
+        m_low = max((m for m in sorted_mins if m <= m_float), default=sorted_mins[0])
+        m_high = min((m for m in sorted_mins if m >= m_float), default=sorted_mins[-1])
+        v_low = frame_laning_by_min[m_low]
+        v_high = frame_laning_by_min[m_high]
+        if m_high == m_low:
+            return v_low
+        return v_low + (v_high - v_low) * ((m_float - m_low) / (m_high - m_low))
+
+    # Populate cumulative personal contribution across eventTimeline & winProbabilityFrames
+    running_ev_impact = 0.0
+    for ev_entry, (ts_ms, p_delta) in zip(event_timeline, focus_event_deltas):
+        running_ev_impact += p_delta
+        ev_entry["focusImpactCumulative"] = round(running_ev_impact + _laning_at_ts(ts_ms), 1)
+
+    prev_frame_cum = 0.0
+    ev_ptr = 0
+    running_frame_ev_impact = 0.0
+    for wf in win_prob_frames:
+        f_ts = int(wf["minute"]) * 60_000
+        while ev_ptr < len(focus_event_deltas) and focus_event_deltas[ev_ptr][0] <= f_ts:
+            running_frame_ev_impact += focus_event_deltas[ev_ptr][1]
+            ev_ptr += 1
+        curr_cum = round(running_frame_ev_impact + _laning_at_ts(f_ts), 1)
+        wf["focusImpactCumulative"] = curr_cum
+        wf["focusImpactDelta"] = round(curr_cum - prev_frame_cum, 1) if wf["minute"] > 0 else 0.0
+        prev_frame_cum = curr_cum
 
     highlights_raw = sorted(
         zip(event_timeline, [events_sorted[i] for i in relevant_indices]),

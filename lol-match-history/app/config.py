@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -27,8 +29,10 @@ def _load_oauth_clients(raw: str | None) -> dict[str, dict]:
 
 class Config:
     SECRET_KEY = os.getenv("SECRET_KEY")
+    MAX_CONTENT_LENGTH = int(os.getenv("MAX_CONTENT_LENGTH", str(1 * 1024 * 1024)))
     JSON_SORT_KEYS = False
     API_VERSION = "1.0.0"
+    LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
     PROBLEM_TYPE_BASE = os.getenv("PROBLEM_TYPE_BASE", "https://lol-match-history.local/errors/")
 
     SQLALCHEMY_DATABASE_URI = os.getenv(
@@ -68,6 +72,23 @@ class Config:
     JWT_PRIVATE_KEY_PEM = os.getenv("JWT_PRIVATE_KEY_PEM", "")
     JWT_PUBLIC_KEY_PEM = os.getenv("JWT_PUBLIC_KEY_PEM", "")
 
+    GOOGLE_OAUTH_ENABLED = os.getenv("GOOGLE_OAUTH_ENABLED", "false").lower() in {"1", "true", "yes"}
+    GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+    GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
+    GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "http://127.0.0.1:5000/api/v1/oauth/google/callback")
+    GOOGLE_JWKS_URL = os.getenv("GOOGLE_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs")
+    GOOGLE_AUTH_URL = os.getenv("GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth")
+    GOOGLE_TOKEN_URL = os.getenv("GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token")
+    GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"]
+    GOOGLE_DEFAULT_SCOPES = os.getenv("GOOGLE_DEFAULT_SCOPES", " ".join(DEFAULT_SCOPES)).split()
+    GOOGLE_STATE_TTL_SEC = int(os.getenv("GOOGLE_STATE_TTL_SEC", "600"))
+    GOOGLE_TICKET_TTL_SEC = int(os.getenv("GOOGLE_TICKET_TTL_SEC", "60"))
+    OAUTH_ALLOWED_NEXT_ORIGINS = [
+        o.strip().rstrip("/")
+        for o in os.getenv("OAUTH_ALLOWED_NEXT_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+        if o.strip()
+    ]
+
     OAUTH_CLIENTS = _load_oauth_clients(os.getenv("OAUTH_CLIENTS"))
 
 
@@ -86,6 +107,7 @@ class DevLiteConfig(Config):
 
 class TestConfig(Config):
     TESTING = True
+    LOG_LEVEL = "WARNING"
     SECRET_KEY = "test-secret-key"
     RIOT_API_KEY = ""
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
@@ -103,6 +125,8 @@ class ProdConfig(Config):
     DEBUG = False
     USE_FAKE_REDIS = False
     ENABLE_DEV_OAUTH = False
+    GOOGLE_OAUTH_ENABLED = os.getenv("GOOGLE_OAUTH_ENABLED", "true").lower() in {"1", "true", "yes"}
+    JWT_JWKS_URL = os.getenv("JWT_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs")
     SYNC_MODE = os.getenv("SYNC_MODE", "rq")
 
 
@@ -112,3 +136,44 @@ CONFIG_MAP = {
     "test": TestConfig,
     "prod": ProdConfig,
 }
+
+_POSITIVE_CONFIG_KEYS = (
+    "MAX_CONTENT_LENGTH",
+    "SYNC_COOLDOWN_SEC",
+    "SYNC_JOB_TTL_SEC",
+    "IDEMPOTENCY_TTL_SEC",
+    "RIOT_RATE_LIMIT_SHORT_MAX",
+    "RIOT_RATE_LIMIT_SHORT_WINDOW",
+    "RIOT_RATE_LIMIT_LONG_MAX",
+    "RIOT_RATE_LIMIT_LONG_WINDOW",
+    "RIOT_HTTP_TIMEOUT_SEC",
+    "PLAYER_CACHE_TTL_SEC",
+    "DDRAGON_CACHE_TTL_SEC",
+    "JWT_ACCESS_TTL_SEC",
+    "GOOGLE_STATE_TTL_SEC",
+    "GOOGLE_TICKET_TTL_SEC",
+)
+
+
+def validate_config(cfg: Mapping[str, Any], env_name: str) -> None:
+    """Validate startup configuration invariants and fail fast on invalid values."""
+    if not cfg.get("SECRET_KEY"):
+        raise RuntimeError("SECRET_KEY is not set. Please configure it in .env or environment variables.")
+
+    for key in _POSITIVE_CONFIG_KEYS:
+        val = cfg.get(key)
+        if val is not None and val <= 0:
+            raise RuntimeError(f"Config '{key}' must be greater than 0 (got {val!r}).")
+
+    retries = cfg.get("RIOT_MAX_RETRIES")
+    if retries is not None and retries < 0:
+        raise RuntimeError(f"Config 'RIOT_MAX_RETRIES' must be >= 0 (got {retries!r}).")
+
+    if env_name == "prod":
+        has_jwt_key = bool(cfg.get("JWT_PUBLIC_KEY_PEM"))
+        has_jwks = bool(cfg.get("JWT_JWKS_URL"))
+        has_google = bool(cfg.get("GOOGLE_OAUTH_ENABLED") and cfg.get("GOOGLE_CLIENT_ID"))
+        if not (has_jwt_key or has_jwks or has_google):
+            raise RuntimeError(
+                "Production mode requires JWT_PUBLIC_KEY_PEM, JWT_JWKS_URL, or GOOGLE_OAUTH_ENABLED with GOOGLE_CLIENT_ID."
+            )

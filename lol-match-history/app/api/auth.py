@@ -1,10 +1,12 @@
-"""JWT RS256/ES256 issuing, verification, scope checks, and Redis jti revocation."""
+"""JWT RS256/ES256 issuing, Google OIDC JWKS verification, scope checks, and Redis jti revocation."""
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
 from functools import wraps
 
+import httpx
 import jwt
 from flask import current_app, g, request
 
@@ -12,6 +14,7 @@ from ..extensions import get_redis
 from .errors import ApiError
 
 REVOKED_JTI_PREFIX = "revoked:jti:"
+JWKS_CACHE_TTL_SEC = 300
 
 
 def _www_auth(error: str, description: str, scope: str | None = None) -> dict[str, str]:
@@ -25,6 +28,12 @@ def _unauthorized(code: str, detail: str, error: str = "invalid_token") -> ApiEr
     return ApiError(401, code, detail, headers=_www_auth(error, detail))
 
 
+def token_revocation_id(token: str, jti: str | None = None) -> str:
+    if jti:
+        return str(jti)
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def revoke_token(jti: str, exp: int | None = None) -> None:
     cfg = current_app.config
     if exp is not None:
@@ -36,6 +45,37 @@ def revoke_token(jti: str, exp: int | None = None) -> None:
 
 def is_token_revoked(jti: str) -> bool:
     return bool(get_redis().exists(f"{REVOKED_JTI_PREFIX}{jti}"))
+
+
+def _fetch_jwks_keys(jwks_url: str, *, force_refresh: bool = False) -> dict[str, object]:
+    cache = current_app.extensions.setdefault("jwks_cache", {})
+    now = time.time()
+    entry = cache.get(jwks_url)
+    if not force_refresh and entry and now < entry["expires_at"]:
+        return entry["keys"]
+
+    try:
+        resp = httpx.get(jwks_url, timeout=5.0)
+        resp.raise_for_status()
+        jwks_data = resp.json()
+        jwk_set = jwt.PyJWKSet.from_dict(jwks_data)
+    except Exception:
+        raise ApiError(503, "JWKS_UNAVAILABLE", "Unable to fetch identity provider signing keys.") from None
+
+    keys = {k.key_id: k.key for k in jwk_set.keys if k.key_id}
+    cache[jwks_url] = {"keys": keys, "expires_at": now + JWKS_CACHE_TTL_SEC}
+    return keys
+
+
+def _get_jwks_signing_key(jwks_url: str, kid: str | None) -> object:
+    if not kid:
+        raise _unauthorized("INVALID_TOKEN", "The access token header is missing 'kid'.")
+    keys = _fetch_jwks_keys(jwks_url, force_refresh=False)
+    if kid not in keys:
+        keys = _fetch_jwks_keys(jwks_url, force_refresh=True)
+    if kid not in keys:
+        raise _unauthorized("INVALID_TOKEN", "The token signing key 'kid' is unknown.")
+    return keys[kid]
 
 
 def issue_access_token(subject: str, scopes: list[str]) -> tuple[str, int]:
@@ -57,6 +97,55 @@ def issue_access_token(subject: str, scopes: list[str]) -> tuple[str, int]:
     return token, ttl
 
 
+def decode_google_id_token(token: str) -> dict:
+    cfg = current_app.config
+    if not cfg.get("GOOGLE_OAUTH_ENABLED") or not cfg.get("GOOGLE_CLIENT_ID"):
+        raise _unauthorized("INVALID_TOKEN", "Google OAuth authentication is not enabled.")
+
+    allowed = cfg["JWT_ALGORITHMS"]
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError:
+        raise _unauthorized("INVALID_TOKEN", "The access token is malformed.") from None
+    if header.get("alg") not in allowed:
+        raise _unauthorized("INVALID_TOKEN", "The token signing algorithm is not allowed.")
+
+    signing_key = _get_jwks_signing_key(cfg["GOOGLE_JWKS_URL"], header.get("kid"))
+    try:
+        claims = jwt.decode(
+            token,
+            signing_key,
+            algorithms=allowed,
+            audience=cfg["GOOGLE_CLIENT_ID"],
+            options={"require": ["exp", "iat", "iss", "aud", "sub"]},
+        )
+    except jwt.ExpiredSignatureError:
+        raise _unauthorized("TOKEN_EXPIRED", "The access token has expired.") from None
+    except jwt.ImmatureSignatureError:
+        raise _unauthorized("INVALID_TOKEN", "The access token is not valid yet.") from None
+    except jwt.InvalidAudienceError:
+        raise _unauthorized("INVALID_TOKEN", "The access token audience is invalid.") from None
+    except jwt.MissingRequiredClaimError as exc:
+        raise _unauthorized("INVALID_TOKEN", f"The access token is missing the '{exc.claim}' claim.") from None
+    except jwt.PyJWTError:
+        raise _unauthorized("INVALID_TOKEN", "The access token signature is invalid.") from None
+
+    if claims.get("iss") not in cfg["GOOGLE_ISSUERS"]:
+        raise _unauthorized("INVALID_TOKEN", "The access token issuer is invalid.")
+
+    if "email_verified" in claims and not claims["email_verified"]:
+        raise _unauthorized("EMAIL_NOT_VERIFIED", "The Google account email is not verified.")
+
+    rev_id = token_revocation_id(token, claims.get("jti"))
+    if is_token_revoked(rev_id):
+        raise _unauthorized("TOKEN_REVOKED", "The access token has been revoked.")
+
+    if not claims.get("scope"):
+        claims["scope"] = " ".join(sorted(set(cfg.get("GOOGLE_DEFAULT_SCOPES") or [])))
+    claims["auth_provider"] = "google"
+    return claims
+
+
 def decode_token(token: str) -> dict:
     cfg = current_app.config
     allowed = cfg["JWT_ALGORITHMS"]
@@ -66,10 +155,25 @@ def decode_token(token: str) -> dict:
         raise _unauthorized("INVALID_TOKEN", "The access token is malformed.") from None
     if header.get("alg") not in allowed:
         raise _unauthorized("INVALID_TOKEN", "The token signing algorithm is not allowed.")
+
+    if cfg.get("GOOGLE_OAUTH_ENABLED") and cfg.get("GOOGLE_CLIENT_ID"):
+        try:
+            unverified_claims = jwt.decode(token, options={"verify_signature": False})
+        except jwt.PyJWTError:
+            raise _unauthorized("INVALID_TOKEN", "The access token is malformed.") from None
+        if unverified_claims.get("iss") in cfg.get("GOOGLE_ISSUERS", []):
+            return decode_google_id_token(token)
+
+    jwks_url = cfg.get("JWT_JWKS_URL", "")
+    if not cfg.get("ENABLE_DEV_OAUTH") and jwks_url and jwks_url != cfg.get("GOOGLE_JWKS_URL"):
+        verify_key = _get_jwks_signing_key(jwks_url, header.get("kid"))
+    else:
+        verify_key = cfg["JWT_PUBLIC_KEY_PEM"]
+
     try:
         claims = jwt.decode(
             token,
-            cfg["JWT_PUBLIC_KEY_PEM"],
+            verify_key,
             algorithms=allowed,
             audience=cfg["JWT_AUDIENCE"],
             issuer=cfg["JWT_ISSUER"],
