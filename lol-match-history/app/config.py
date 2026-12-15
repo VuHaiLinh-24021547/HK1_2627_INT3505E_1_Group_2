@@ -35,7 +35,9 @@ class Config:
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
     LOG_TO_DB = os.getenv("LOG_TO_DB", "true").lower() in {"1", "true", "yes"}
     LOG_DB_LEVEL = os.getenv("LOG_DB_LEVEL", "INFO").upper()
-    LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", "30"))
+    LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", "7"))
+    LOG_AUTO_PRUNE_ENABLED = os.getenv("LOG_AUTO_PRUNE_ENABLED", "true").lower() in {"1", "true", "yes"}
+    LOG_PRUNE_INTERVAL_SEC = int(os.getenv("LOG_PRUNE_INTERVAL_SEC", "3600"))
 
     RATE_LIMIT_ENABLED = os.getenv("RATE_LIMIT_ENABLED", "true").lower() in {"1", "true", "yes"}
     RATE_LIMIT_WINDOW_SEC = int(os.getenv("RATE_LIMIT_WINDOW_SEC", "60"))
@@ -122,6 +124,7 @@ class TestConfig(Config):
     TESTING = True
     LOG_LEVEL = "WARNING"
     LOG_TO_DB = False
+    LOG_AUTO_PRUNE_ENABLED = False
     RATE_LIMIT_ENABLED = False
     SECRET_KEY = "test-secret-key"
     RIOT_API_KEY = ""
@@ -172,6 +175,7 @@ _POSITIVE_CONFIG_KEYS = (
     "RATE_LIMIT_OAUTH_MAX",
     "RATE_LIMIT_API_MAX",
     "LOG_RETENTION_DAYS",
+    "LOG_PRUNE_INTERVAL_SEC",
 )
 
 
