@@ -172,8 +172,16 @@ paths:
         "200":
           description: URL ủy quyền Google (khi `mode=json`)
           headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
             X-Trace-Id:
               $ref: "#/components/headers/XTraceId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GoogleAuthUrlResponse"
         "302":
           description: Chuyển hướng tới trang đăng nhập Google OAuth
         "400":
@@ -196,20 +204,38 @@ paths:
       parameters:
         - name: code
           in: query
-          required: true
+          required: false
           schema:
             type: string
         - name: state
           in: query
-          required: true
+          required: false
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: error_description
+          in: query
+          required: false
           schema:
             type: string
       responses:
         "200":
           description: Đăng nhập Google thành công, trả về Bearer ID Token và thông tin user
           headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
             X-Trace-Id:
               $ref: "#/components/headers/XTraceId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GoogleSessionResponse"
         "302":
           description: Chuyển hướng về Frontend callback kèm one-time `ticket`
         "400":
@@ -232,17 +258,21 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [ticket]
-              additionalProperties: false
-              properties:
-                ticket:
-                  type: string
-                  minLength: 1
-                  maxLength: 256
+              $ref: "#/components/schemas/GoogleExchangeRequest"
       responses:
         "200":
           description: Trả về Google ID Token và thông tin user, đồng thời hủy ticket ngay lập tức
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+            X-Trace-Id:
+              $ref: "#/components/headers/XTraceId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GoogleSessionResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1006,6 +1036,61 @@ components:
         jti:
           type: string
           nullable: true
+
+    GoogleAuthUrlResponse:
+      type: object
+      required: [authorizationUrl, state]
+      properties:
+        authorizationUrl:
+          type: string
+          format: uri
+        state:
+          type: string
+
+    GoogleExchangeRequest:
+      type: object
+      required: [ticket]
+      additionalProperties: false
+      properties:
+        ticket:
+          type: string
+          minLength: 1
+          maxLength: 256
+
+    GoogleSessionResponse:
+      type: object
+      required: [access_token, id_token, token_type, expires_in, scope, user]
+      properties:
+        access_token:
+          type: string
+        id_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+        scope:
+          type: string
+        user:
+          type: object
+          required: [sub, email, emailVerified]
+          properties:
+            sub:
+              type: string
+              nullable: true
+            email:
+              type: string
+              nullable: true
+            emailVerified:
+              type: boolean
+              nullable: true
+            name:
+              type: string
+              nullable: true
+            picture:
+              type: string
+              nullable: true
 
     PlayerProfile:
       type: object
