@@ -46,6 +46,10 @@ services:
       SYNC_MODE: rq
       LOG_TO_DB: ${LOG_TO_DB:-true}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
+      OTEL_ENABLED: ${OTEL_ENABLED:-true}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RIOT_API_KEY: ${RIOT_API_KEY:-}
       ENABLE_DEV_OAUTH: ${ENABLE_DEV_OAUTH:-true}
       OAUTH_CLIENTS: '${OAUTH_CLIENTS:-{"demo-client":{"secret":"demo-secret","scopes":["players:read","players:sync","matches:read","static:read"]}}}'
