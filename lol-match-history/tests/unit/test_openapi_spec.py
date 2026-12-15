@@ -90,9 +90,16 @@ def test_api_responses_match_openapi_schemas(client, auth_headers, seeded_db):
     # 3. GET /api/v1/players/{puuid}/matches -> MatchListResponse
     r_matches = client.get(f"/api/v1/players/{seeded_db}/matches", headers=auth_headers())
     assert r_matches.status_code == 200
-    _validate_against_component_schema(spec, "MatchListResponse", r_matches.get_json())
+    matches_json = r_matches.get_json()
+    _validate_against_component_schema(spec, "MatchListResponse", matches_json)
 
-    # 4. 401 RFC 9457 Error -> ProblemDetails
+    # 4. GET /api/v1/matches/{matchId}/review -> MatchReviewResponse
+    match_id = matches_json["data"][0]["matchId"]
+    r_review = client.get(f"/api/v1/matches/{match_id}/review?focusPuuid={seeded_db}", headers=auth_headers())
+    assert r_review.status_code == 200
+    _validate_against_component_schema(spec, "MatchReviewResponse", r_review.get_json())
+
+    # 5. 401 RFC 9457 Error -> ProblemDetails
     r_err = client.get(f"/api/v1/players/{seeded_db}/matches")
     assert r_err.status_code == 401
     _validate_against_component_schema(spec, "ProblemDetails", r_err.get_json())

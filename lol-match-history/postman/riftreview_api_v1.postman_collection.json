@@ -687,6 +687,369 @@
           "path": ["api", "v1", "oauth", "google", "exchange"]
         }
       }
+    },
+    {
+      "name": "20. Error Paths (RFC 9457)",
+      "description": "Bộ request kiểm thử các nhánh lỗi chuẩn RFC 9457 (application/problem+json): 400, 401, 404, 405, 415, 422.",
+      "item": [
+        {
+          "name": "E01. Missing Authorization Header (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 401 AUTHENTICATION_REQUIRED (RFC 9457)', () => {",
+                  "  pm.response.to.have.status(401);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  pm.expect(pm.response.headers.has('WWW-Authenticate')).to.be.true;",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.code).to.eql('AUTHENTICATION_REQUIRED');",
+                  "  pm.expect(body.traceId).to.be.a('string').and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/players/{{puuid}}/matches",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "players", "{{puuid}}", "matches"]
+            }
+          }
+        },
+        {
+          "name": "E02. Malformed Bearer Token (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 401 INVALID_TOKEN (RFC 9457)', () => {",
+                  "  pm.response.to.have.status(401);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  pm.expect(pm.response.json().code).to.eql('INVALID_TOKEN');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer not.a.jwt" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/players/{{puuid}}/matches",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "players", "{{puuid}}", "matches"]
+            }
+          }
+        },
+        {
+          "name": "E03. Access Token in Query String Forbidden (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 401 TOKEN_IN_QUERY_FORBIDDEN (RFC 9457)', () => {",
+                  "  pm.response.to.have.status(401);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  pm.expect(pm.response.json().code).to.eql('TOKEN_IN_QUERY_FORBIDDEN');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/players/{{puuid}}/matches?access_token=leaked-token",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "players", "{{puuid}}", "matches"],
+              "query": [
+                { "key": "access_token", "value": "leaked-token" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "E04. Revoked JWT Rejected (401 TOKEN_REVOKED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 401 TOKEN_REVOKED after step 16 revocation', () => {",
+                  "  pm.response.to.have.status(401);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  pm.expect(pm.response.json().code).to.eql('TOKEN_REVOKED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/players/{{puuid}}/matches",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "players", "{{puuid}}", "matches"]
+            }
+          }
+        },
+        {
+          "name": "E05. OAuth Wrong Client Secret (401 INVALID_CLIENT)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 401 INVALID_CLIENT (RFC 9457)', () => {",
+                  "  pm.response.to.have.status(401);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  pm.expect(pm.response.json().code).to.eql('INVALID_CLIENT');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"grant_type\": \"client_credentials\",\n  \"client_id\": \"{{clientId}}\",\n  \"client_secret\": \"wrong-secret\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/oauth/tokens",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "oauth", "tokens"]
+            }
+          }
+        },
+        {
+          "name": "E06. OAuth Unsupported Content-Type (415)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 415 UNSUPPORTED_MEDIA_TYPE (RFC 9457)', () => {",
+                  "  pm.response.to.have.status(415);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  pm.expect(pm.response.json().code).to.eql('UNSUPPORTED_MEDIA_TYPE');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "text/plain" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "grant_type=client_credentials"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/oauth/tokens",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "oauth", "tokens"]
+            }
+          }
+        },
+        {
+          "name": "E07. Unknown Route (404 Not Found)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 404 RFC 9457 Problem Details', () => {",
+                  "  pm.response.to.have.status(404);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  pm.expect(pm.response.json().status).to.eql(404);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/does-not-exist",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "does-not-exist"]
+            }
+          }
+        },
+        {
+          "name": "E08. Method Not Allowed (405 on /health)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 405 Method Not Allowed with Allow header', () => {",
+                  "  pm.response.to.have.status(405);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  pm.expect(pm.response.headers.get('Allow')).to.include('GET');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/health",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "health"]
+            }
+          }
+        },
+        {
+          "name": "E09. Invalid Match ID Format (400 INVALID_MATCH_ID)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.sendRequest({",
+                  "  url: pm.collectionVariables.get('baseUrl') + '/api/v1/oauth/tokens',",
+                  "  method: 'POST',",
+                  "  header: { 'Content-Type': 'application/json' },",
+                  "  body: {",
+                  "    mode: 'raw',",
+                  "    raw: JSON.stringify({",
+                  "      grant_type: 'client_credentials',",
+                  "      client_id: pm.collectionVariables.get('clientId'),",
+                  "      client_secret: pm.collectionVariables.get('clientSecret')",
+                  "    })",
+                  "  }",
+                  "}, (err, res) => {",
+                  "  if (!err && res.code === 200) {",
+                  "    pm.collectionVariables.set('accessToken', res.json().access_token);",
+                  "  }",
+                  "});"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 400 INVALID_MATCH_ID (RFC 9457)', () => {",
+                  "  pm.response.to.have.status(400);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  pm.expect(pm.response.json().code).to.eql('INVALID_MATCH_ID');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/matches/not-a-valid-match-id/review",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "matches", "not-a-valid-match-id", "review"]
+            }
+          }
+        },
+        {
+          "name": "E10. Invalid PUUID Format (400 INVALID_PUUID)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 400 INVALID_PUUID (RFC 9457)', () => {",
+                  "  pm.response.to.have.status(400);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  pm.expect(pm.response.json().code).to.eql('INVALID_PUUID');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/players/invalid!puuid/matches",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "players", "invalid!puuid", "matches"]
+            }
+          }
+        },
+        {
+          "name": "E11. Sync Job Schema Validation Failed (422)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Returns 422 VALIDATION_FAILED with field-level errors', () => {",
+                  "  pm.response.to.have.status(422);",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.code).to.eql('VALIDATION_FAILED');",
+                  "  pm.expect(body.errors).to.be.an('array').that.is.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"region\": \"invalid_region\",\n  \"count\": 999,\n  \"extraField\": true\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/players/{{puuid}}/sync-jobs",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "players", "{{puuid}}", "sync-jobs"]
+            }
+          }
+        }
+      ]
     }
   ]
 }
