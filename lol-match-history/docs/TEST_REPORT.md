@@ -10,11 +10,13 @@
 
 | Hạng mục Kiểm thử | Công cụ | Số lượng / Tải | Kết quả | Thời gian |
 | :--- | :--- | :---: | :---: | :---: |
-| **Functional / Unit Tests** | `pytest` (`tests/unit/`) | **37 tests** | **37 PASSED (100%)** | — |
-| **Integration & Contract Tests** | `pytest` (`tests/integration/` + OpenAPI) | **76 tests** | **76 PASSED (100%)** | — |
+| **Functional / Unit Tests** | `pytest` (`tests/unit/`, 14 files) | **44 tests** | **44 PASSED (100%)** | — |
+| **Integration & Contract Tests** | `pytest` (`tests/integration/`, 4 files) | **76 tests** | **76 PASSED (100%)** | — |
 | **Security & Hardening Tests** | `pytest` (`test_security_*`, `test_google_oauth`) | **20 tests** *(trong nhóm Integration)* | **20 PASSED (100%)** | — |
-| **Tổng bộ Test Tự động** | `pytest --cov=app` | **113 tests** | **113 PASSED / 0 FAILED** | **11.34s** |
-| **Code Coverage** | `pytest-cov` | `3,164` statements | **93%** *(209 missed)* | — |
+| **Tổng bộ Test Tự động** | `pytest --cov=app --cov-fail-under=85` | **120 tests** *(18 files)* | **120 PASSED / 0 FAILED** | **~11–31s** |
+| **Code Coverage** | `pytest-cov` | `3,305` statements | **92.83% (~93%)** *(237 missed)* | — |
+| **API Contract E2E (Docker + CI)** | `Newman` (`riftreview_api_v1.postman_collection.json`) | **31 requests / 42 assertions** | **42 PASSED / 0 FAILED** *(avg 15ms)* | **2.8s** |
+| **Frontend Build & Typecheck (CI)** | `tsc --noEmit` & `next build` (standalone) | Next.js `15.5.29` | **0 lỗi TypeScript / Build PASS** | — |
 | **Performance / Load Test** | `Locust` (`tests/load/locustfile.py`) | **30 VUs**, 20s, **510 reqs** | **0.00% error, 75.96 req/s** | **20s** |
 
 > ![Pytest Full Suite & Coverage Summary](../screenshot/Week%2015/pytest.png)
@@ -31,6 +33,8 @@
 | `tests/unit/test_riot_client.py` | Định tuyến 14 khu vực, Token Bucket rate limiter, retry `429 Retry-After` | 5 | PASS |
 | `tests/unit/test_openapi_spec.py` | Validate chuẩn OAS 3.0.3, 100% route `/api/v1/*`, đối chiếu response schema | 4 | PASS |
 | `tests/unit/test_sync_and_timeline_service.py` | Đồng bộ bất đồng bộ, dedup `match_id`, chuẩn hóa Match-V5 Timeline | 4 | PASS |
+| `tests/unit/test_db_logging.py` | Ghi structured log xuống bảng `app_logs`, liên kết `trace_id` | 4 | PASS |
+| `tests/unit/test_alerts_and_log_retention.py` | Luật cảnh báo Prometheus (`prometheus_alerts.yml`) & tự động dọn log quá hạn | 3 | PASS |
 | `tests/unit/test_ddragon_service.py` | Cache Data Dragon, `ETag` / `304 Not Modified`, offline fallback | 3 | PASS |
 | `tests/unit/test_ml_pipeline.py` | Leave-One-Match-Out stats, trích xuất 18 features, huấn luyện LightGBM & inference | 3 | PASS |
 | `tests/unit/test_tracing.py` | Tạo span OpenTelemetry, đồng bộ `X-Trace-Id`, lan truyền W3C `traceparent` | 3 | PASS |
@@ -118,6 +122,6 @@
 
 ## 6. Kết luận Nghiệm thu
 
-- Toàn bộ **113/113** bài kiểm thử tự động (Functional, Integration, Security, OpenAPI Contract, Metrics, Tracing) đều **PASS (100%)**.
-- Độ phủ mã nguồn toàn ứng dụng đạt **93%** (vượt ngưỡng yêu cầu `>= 85%`).
+- Toàn bộ **120/120** bài kiểm thử tự động (`pytest`: Functional, Integration, Security, OpenAPI Contract, Metrics, Tracing, Alerts & Log Retention) đều **PASS (100%)**, độ phủ mã nguồn đạt **92.83% (~93%)** (vượt chuẩn `>= 85%`).
+- Bộ kiểm thử hợp đồng **Newman E2E** chạy trực tiếp trên stack **Docker Compose 5 containers** (`PostgreSQL 15 + Redis 7 + API + RQ Worker + Next.js`) đạt **31/31 requests, 42/42 assertions PASS (0 failed, avg 15 ms)** và đã tích hợp chạy tự động trên **GitHub Actions CI/CD** (`.github/workflows/ci.yml` & `cd.yml` → GHCR).
 - Hiệu năng tải 30 concurrent users đạt **75.96 req/s**, **0.00% error rate**, `p50 = 15 ms`, `p95 = 200 ms`.
