@@ -90,6 +90,7 @@ lol-match-history/
 │   ├── load/                # Kịch bản Locust load test (tests/load/locustfile.py)
 │   └── unit/                # Kiểm thử services, RiotClient, DDragon, ML, OpenAPI, Metrics, Tracing, Logging & CLI
 ├── .env.example             # File mẫu biến môi trường
+├── prometheus.yml           # Cấu hình Prometheus scrape /metrics của RiftReview API
 ├── requirements.txt
 └── pytest.ini
 ```
@@ -219,8 +220,24 @@ Sau khi khởi động server, truy cập:
 
 Cả 3 trụ cột telemetry đều liên kết chung qua `trace_id` (32 ký tự hex từ OpenTelemetry span đang hoạt động, tự động gắn vào header `X-Trace-Id`, trường `traceId` của lỗi RFC 9457 và bảng `app_logs`):
 
-1. **Metrics (`GET /metrics`):** Xuất Prometheus RED metrics (`riftreview_http_request_duration_seconds_*`, `riftreview_http_errors_total`) gom theo `url_rule`.
-2. **Traces (OpenTelemetry):** Bật xuất OTLP HTTP tới Jaeger/Tempo bằng biến `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces`.
+1. **Metrics (`GET /metrics` & Prometheus UI):** Xuất Prometheus RED metrics (`riftreview_http_request_duration_seconds_*`, `riftreview_http_errors_total`) gom theo `url_rule`. File cấu hình sẵn tại [`prometheus.yml`](prometheus.yml):
+
+```bash
+# Chạy Prometheus (UI: http://localhost:9090) scrape Flask ở cổng 5000
+cd lol-match-history
+docker run -d --name prometheus \
+  --add-host=host.docker.internal:host-gateway \
+  -p 9090:9090 \
+  -v "$(pwd)/prometheus.yml:/etc/prometheus/prometheus.yml" \
+  prom/prometheus
+```
+
+Các câu **PromQL** theo dõi 3 chỉ số **RED** trên Prometheus (`http://localhost:9090`):
+- **Rate (req/s):** `sum by (url_rule) (rate(riftreview_http_request_duration_seconds_count[1m]))`
+- **Errors (4xx/5xx/s):** `sum by (url_rule, status) (rate(riftreview_http_errors_total[1m]))`
+- **Duration (p95 giây):** `histogram_quantile(0.95, sum by (le, url_rule) (rate(riftreview_http_request_duration_seconds_bucket[1m])))`
+
+2. **Traces (OpenTelemetry):** Bật xuất OTLP HTTP tới Jaeger (`http://localhost:16686`) bằng biến `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces`.
 3. **Database Logs (`app_logs`):** Log ứng dụng (`app.http`, `app.errors`, ...) được lưu trực tiếp vào bảng `app_logs` (không in ra stdout terminal):
 
 ```bash

@@ -7,19 +7,36 @@ Usage:
 """
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
+from dotenv import load_dotenv
 from locust import HttpUser, between, task
 
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
 DEFAULT_PUUID = "demo-puuid-player1-vn2-00000000000000000000000000000000000000000001"
+
+
+def _resolve_client_credentials() -> tuple[str, str]:
+    cid = os.getenv("LOAD_CLIENT_ID", "demo-client")
+    secret = os.getenv("LOAD_CLIENT_SECRET", "")
+    if not secret:
+        raw_clients = os.getenv("OAUTH_CLIENTS", "")
+        if raw_clients.strip():
+            try:
+                clients = json.loads(raw_clients)
+                secret = str((clients.get(cid) or {}).get("secret", ""))
+            except (json.JSONDecodeError, TypeError):
+                pass
+    return cid, (secret or "demo-secret")
 
 
 class RiftReviewApiUser(HttpUser):
     wait_time = between(0.1, 0.4)
 
     def on_start(self) -> None:
-        client_id = os.getenv("LOAD_CLIENT_ID", "demo-client")
-        client_secret = os.getenv("LOAD_CLIENT_SECRET", "demo-secret")
         self.puuid = os.getenv("LOAD_PUUID", DEFAULT_PUUID)
         self.region = os.getenv("LOAD_REGION", "vn2")
         self.game_name = os.getenv("LOAD_GAME_NAME", "Player1")
@@ -27,20 +44,25 @@ class RiftReviewApiUser(HttpUser):
         self.match_id = ""
         self.etag = ""
 
-        resp = self.client.post(
-            "/api/v1/oauth/tokens",
-            json={
-                "grant_type": "client_credentials",
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
-            name="POST /api/v1/oauth/tokens",
-        )
-        if resp.status_code == 200:
-            token = resp.json()["access_token"]
-            self.headers = {"Authorization": f"Bearer {token}"}
+        bearer = os.getenv("LOAD_BEARER_TOKEN", "").strip()
+        if bearer:
+            self.headers = {"Authorization": f"Bearer {bearer}"}
         else:
-            self.headers = {}
+            client_id, client_secret = _resolve_client_credentials()
+            resp = self.client.post(
+                "/api/v1/oauth/tokens",
+                json={
+                    "grant_type": "client_credentials",
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                },
+                name="POST /api/v1/oauth/tokens",
+            )
+            if resp.status_code == 200:
+                token = resp.json()["access_token"]
+                self.headers = {"Authorization": f"Bearer {token}"}
+            else:
+                self.headers = {}
 
         # Discover a valid matchId from seeded data
         m_resp = self.client.get(
