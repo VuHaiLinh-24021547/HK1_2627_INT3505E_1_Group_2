@@ -1,9 +1,13 @@
 # RiftReview — LoL Match History & Analytics API
 
+[![CI — RiftReview](https://github.com/VuHaiLinh-24021547/HK1_2627_INT3505E_1_Group_2/actions/workflows/ci.yml/badge.svg)](https://github.com/VuHaiLinh-24021547/HK1_2627_INT3505E_1_Group_2/actions/workflows/ci.yml)
+[![CD — Publish Docker Images (GHCR)](https://github.com/VuHaiLinh-24021547/HK1_2627_INT3505E_1_Group_2/actions/workflows/cd.yml/badge.svg)](https://github.com/VuHaiLinh-24021547/HK1_2627_INT3505E_1_Group_2/actions/workflows/cd.yml)
+
 REST API backend (Flask 3 + SQLAlchemy 2 + Redis + LightGBM) và giao diện Web (Next.js 15 + Tailwind CSS + BFF Proxy `/api/lol/*`) phục vụ tra cứu lịch sử đấu Liên Minh Huyền Thoại và phân tích hậu trận theo phong cách *Coachless Review*.
 
 - **Phiên bản API:** `/api/v1` (OpenAPI 3.x + Swagger UI)
-- **Nhóm thực hiện:** Vũ Hải Linh, Đinh Phúc Hưng (Kế hoạch Tuần 12–15 xem tại [`docs/task_assigned.md`](docs/task_assigned.md))
+- **Tài liệu kỹ thuật:** [`docs/task_assigned.md`](docs/task_assigned.md) · [`docs/qa_performance_security_report.md`](docs/qa_performance_security_report.md) · [`docs/migration_plan.md`](docs/migration_plan.md)
+- **Nhóm thực hiện:** Vũ Hải Linh, Đinh Phúc Hưng
 
 ---
 

@@ -29,4 +29,4 @@ RUN sed -i 's/\r$//' /app/docker-entrypoint.sh \
 EXPOSE 5000
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
-CMD ["gunicorn", "--workers", "2", "--threads", "4", "--timeout", "60", "--bind", "0.0.0.0:5000", "app:create_app()"]
+CMD ["gunicorn", "--workers", "1", "--threads", "8", "--timeout", "60", "--bind", "0.0.0.0:5000", "app:create_app()"]
