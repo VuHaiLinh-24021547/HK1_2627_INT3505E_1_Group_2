@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "a7f2c910-4b8d-4f6a-9d1e-202612010001",
     "name": "RiftReview — LoL Match History & Analytics API v1 (All Endpoints)",
-    "description": "Postman Collection v2.1 bao phủ đầy đủ tất cả endpoint của RiftReview API (/api/v1): Health, OpenAPI/Swagger UI, OAuth 2.0 JWT RS256, Tra cứu Player, Đồng bộ bất đồng bộ (Create / Idempotency Replay / Cooldown 429 / Status), Lịch sử đấu Cursor Pagination, Phân tích hậu trận Match Review (Timeline + LightGBM), Static Catalogs (List / Detail / 304 ETag) và Thu hồi Token.\n\nHướng dẫn nhanh:\n1. Chạy `flask --app \"app:create_app('devlite')\" db upgrade && flask --app \"app:create_app('devlite')\" seed-demo`\n2. Chạy server: `flask --app \"app:create_app('devlite')\" run --debug`\n3. Điền `clientSecret` của `demo-client` từ file `.env` vào biến collection `clientSecret`, sau đó Run Collection.",
+    "description": "Postman Collection v2.1 bao phủ đầy đủ tất cả endpoint của RiftReview API (/api/v1): Health, OpenAPI/Swagger UI, OAuth 2.0 JWT RS256, Tra cứu Player, Đồng bộ bất đồng bộ (Create / Idempotency Replay / Cooldown 429 / Status), Lịch sử đấu Cursor Pagination, Phân tích hậu trận Match Review (Timeline + LightGBM), Static Catalogs (List / Detail / 304 ETag), Thu hồi Token (RFC 7009) và Google OAuth 2.0 / OIDC (Login / Callback / Ticket Exchange).\n\nHướng dẫn nhanh:\n1. Chạy `flask --app \"app:create_app('devlite')\" db upgrade && flask --app \"app:create_app('devlite')\" seed-demo`\n2. Chạy server: `flask --app \"app:create_app('devlite')\" run --debug`\n3. Điền `clientSecret` của `demo-client` từ file `.env` vào biến collection `clientSecret`, sau đó Run Collection.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -19,7 +19,9 @@
     { "key": "nextCursor", "value": "", "type": "string" },
     { "key": "matchId", "value": "", "type": "string" },
     { "key": "patch", "value": "latest", "type": "string" },
-    { "key": "etag", "value": "", "type": "string" }
+    { "key": "etag", "value": "", "type": "string" },
+    { "key": "googleState", "value": "", "type": "string" },
+    { "key": "googleTicket", "value": "sample-invalid-ticket", "type": "string" }
   ],
   "item": [
     {

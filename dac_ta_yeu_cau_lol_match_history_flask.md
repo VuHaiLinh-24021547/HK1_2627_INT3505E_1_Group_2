@@ -62,6 +62,7 @@ erDiagram
     MATCH ||--|| MATCH_REVIEW : "matches/{matchId}/review"
     STATIC_CATALOG ||--o{ MATCH_REVIEW : "resolves champion/item/rune/spell icons"
     OAUTH_CLIENT ||--o{ ACCESS_TOKEN : "oauth/tokens & oauth/revocations"
+    OAUTH_CLIENT ||--o{ SYNC_JOB : "owns (createdBy == sub)"
 ```
 
 ### 2.2. ERD (Chen's Notation) & Lược đồ Cơ sở dữ liệu PostgreSQL (Relational + JSONB Hybrid)
@@ -149,6 +150,7 @@ flowchart TB
 > - **Hình chữ nhật viền đôi** (`MATCH_TIMELINE`): Thực thể yếu (*Weak Entity*), phụ thuộc tồn tại vào `MATCH` (`ON DELETE CASCADE`).
 > - **Hình thoi** (`PARTICIPATES_IN`, `HAS_TIMELINE`, `USES_PATCH`): Mối quan hệ (*Relationship*). Quan hệ `N:M` `PARTICIPATES_IN` mang các thuộc tính diễn biến cá nhân nên được ánh xạ thành bảng liên kết `match_participants` (khóa chính ghép `match_id, puuid`).
 > - **Hình oval**: Thuộc tính (*Attribute*); thuộc tính khóa chính được đánh dấu `[PK]` (viền vàng).
+> - **Soft references (không đặt FK cứng trong DDL):** `match_participants.puuid` không đặt `REFERENCES players(puuid)` vì mỗi trận luôn có 10 người chơi nhưng bảng `players` chỉ lưu những người chơi đã từng được tra cứu/crawl; tương tự `matches.patch_version` (dạng `major.minor`, VD `16.23`) không đặt FK cứng sang `static_assets(patch_version, lang)` (dạng `major.minor.patch`, VD `16.23.1`) để cho phép lazy-fetch catalog độc lập hoặc fallback về alias `latest`.
 
 #### Khác biệt giữa Resource Model và Database Schema
 | Khía cạnh | Resource Model (API Layer) | Database Schema (Persistence Layer) | Lý do thiết kế |
@@ -280,8 +282,10 @@ flowchart LR
 | Method & Path | Scope | Mã trạng thái | Mô tả hành vi |
 | :--- | :--- | :--- | :--- |
 | `GET /api/v1/health` | Public | `200`, `503` | Kiểm tra trạng thái Flask app, kết nối DB và Redis |
-| `POST /api/v1/oauth/tokens` | Client Creds | `200`, `400`, `401`, `415` | Cấp JWT RS256 (`grant_type=client_credentials`, bật ở Dev/Test, header `Cache-Control: no-store`) |
-| `POST /api/v1/oauth/revocations` | Client Creds | `200`, `401` | Thu hồi JWT theo `jti` vào Redis (RFC 7009) |
+| `POST /api/v1/oauth/tokens` | Client Creds | `200`, `400`, `401`, `404`, `415`, `422` | Cấp JWT RS256 (`grant_type=client_credentials`, bật ở Dev/Test, header `Cache-Control: no-store`) |
+| `POST /api/v1/oauth/revocations` | Client Creds | `200`, `400`, `401`, `404`, `415`, `422` | Thu hồi JWT theo `jti` vào Redis (RFC 7009, header `Cache-Control: no-store`) |
+| `GET /api/v1/oauth/google/login` | Public | `200`, `302`, `404`, `503` | Bắt đầu Google OAuth (`302` redirect hoặc `?mode=json`, lưu `state`/`nonce` trên Redis) |
+| `GET /api/v1/oauth/google/callback` | Public | `200`, `400`, `401`, `404`, `502`, `503` | Đổi `code` lấy Google ID Token, verify JWKS + `nonce`, trả Bearer token (`Cache-Control: no-store`) |
 | `GET /api/v1/regions/<region>/players/<gameName>/<tagLine>` | `players:read` | `200`, `400`, `401`, `403`, `404`, `502` | Tra cứu Redis → DB → Riot Account-V1 + Summoner-V4 + League-V4; trả về kèm `canSync`, `cooldownRemainingSec` |
 | `POST /api/v1/players/<puuid>/sync-jobs` | `players:sync` | `202`, `400`, `401`, `403`, `404`, `409`, `415`, `422`, `429` | Hỗ trợ `Idempotency-Key` (UUIDv4); kiểm tra cooldown 120s; tạo job đồng bộ trả `202` + header `Location: /api/v1/sync-jobs/<jobId>` |
 | `GET /api/v1/sync-jobs/<jobId>` | `players:sync` | `200`, `401`, `403`, `404` | Xem trạng thái job (`queued`/`started`/`finished`/`failed`); kiểm tra object-level ownership (`createdBy == sub`) |
@@ -311,10 +315,11 @@ Mọi lỗi (`4xx`, `5xx`) được xử lý tập trung tại `app/api/errors.p
 ### 3.3. Pagination, Filtering, Sorting & Idempotency
 - **Pagination:** Keyset cursor Base64-URL + chữ ký HMAC trên `{"gc": game_creation, "id": match_id}`. Server truy vấn `limit + 1` dòng để xác định `hasMore`; cursor hỏng/giả mạo trả `400 INVALID_CURSOR`.
 - **Filtering & Sorting:** Allowlist nghiêm ngặt qua Pydantic (`extra="forbid"`): `limit` (1–50, mặc định 20), `cursor`, `queueId`, `championId`, `sort` (`-gameCreation`). Tham số lạ trả `400 UNSUPPORTED_QUERY_PARAMETER`.
-- **Idempotency (`POST /players/<puuid>/sync-jobs`):**
+- **Idempotency & Ràng buộc tạo Sync Job (`POST /players/<puuid>/sync-jobs`):**
   - Header `Idempotency-Key: <uuid-v4>` (sai định dạng → `400`).
   - Lưu `(scope, key) -> {state, requestHash, status, body, headers}` trên Redis (TTL 24h).
   - Đang chạy đồng thời → `409 Conflict`; trùng key & cùng payload → replay `202` gốc kèm `Idempotent-Replayed: true`; trùng key nhưng khác payload → `422 IDEMPOTENCY_KEY_REUSED`.
+  - Ràng buộc nghiệp vụ: nếu truyền `region` trong body thì phải khớp với `player.region` trong DB (lệch khu vực → `422 REGION_MISMATCH`); `count` trong khoảng `1..100`; và khóa cooldown `120s` theo từng `puuid` (vi phạm → `429 SYNC_COOLDOWN_ACTIVE` kèm `Retry-After`).
 
 ### 3.4. Authentication, Authorization & Versioning
 - **Authentication:** `Authorization: Bearer <JWT>` (từ chối token gửi qua query string `401 TOKEN_IN_QUERY_FORBIDDEN`).
