@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "a7f2c910-4b8d-4f6a-9d1e-202612010001",
     "name": "RiftReview — LoL Match History & Analytics API v1 (All Endpoints)",
-    "description": "Postman Collection v2.1 bao phủ đầy đủ tất cả endpoint của RiftReview API (/api/v1): Health, OpenAPI/Swagger UI, OAuth 2.0 JWT RS256, Tra cứu Player, Đồng bộ bất đồng bộ (Create / Idempotency Replay / Cooldown 429 / Status), Lịch sử đấu Cursor Pagination, Phân tích hậu trận Match Review (Timeline + LightGBM), Static Catalogs (List / Detail / 304 ETag) và Thu hồi Token.\n\nHướng dẫn nhanh:\n1. Chạy `flask --app \"app:create_app('devlite')\" db upgrade && flask --app \"app:create_app('devlite')\" seed-demo`\n2. Chạy server: `flask --app \"app:create_app('devlite')\" run --debug`\n3. Điền `clientSecret` của `demo-client` từ file `.env` vào biến collection `clientSecret`, sau đó Run Collection.",
+    "description": "Postman Collection v2.1 bao phủ đầy đủ tất cả endpoint của RiftReview API (/api/v1): Health, OpenAPI/Swagger UI, OAuth 2.0 JWT RS256, Tra cứu Player, Đồng bộ bất đồng bộ (Create / Idempotency Replay / Cooldown 429 / Status), Lịch sử đấu Cursor Pagination, Phân tích hậu trận Match Review (Timeline + LightGBM), Static Catalogs (List / Detail / 304 ETag), Thu hồi Token (RFC 7009) và Google OAuth 2.0 / OIDC (Login / Callback / Ticket Exchange).\n\nHướng dẫn nhanh:\n1. Chạy `flask --app \"app:create_app('devlite')\" db upgrade && flask --app \"app:create_app('devlite')\" seed-demo`\n2. Chạy server: `flask --app \"app:create_app('devlite')\" run --debug`\n3. Điền `clientSecret` của `demo-client` từ file `.env` vào biến collection `clientSecret`, sau đó Run Collection.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -19,7 +19,9 @@
     { "key": "nextCursor", "value": "", "type": "string" },
     { "key": "matchId", "value": "", "type": "string" },
     { "key": "patch", "value": "latest", "type": "string" },
-    { "key": "etag", "value": "", "type": "string" }
+    { "key": "etag", "value": "", "type": "string" },
+    { "key": "googleState", "value": "", "type": "string" },
+    { "key": "googleTicket", "value": "sample-invalid-ticket", "type": "string" }
   ],
   "item": [
     {
@@ -567,6 +569,122 @@
           "raw": "{{baseUrl}}/api/v1/oauth/revocations",
           "host": ["{{baseUrl}}"],
           "path": ["api", "v1", "oauth", "revocations"]
+        }
+      }
+    },
+    {
+      "name": "17. Google OAuth — Get Login URL (mode=json)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Returns 200 authorizationUrl (when enabled) or 404/503 RFC 9457', () => {",
+              "  const code = pm.response.code;",
+              "  pm.expect([200, 404, 503]).to.include(code);",
+              "  const body = pm.response.json();",
+              "  if (code === 200) {",
+              "    pm.expect(body.authorizationUrl).to.include('accounts.google.com');",
+              "    pm.expect(body.state).to.be.a('string').and.not.empty;",
+              "    pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store');",
+              "    pm.collectionVariables.set('googleState', body.state);",
+              "  } else {",
+              "    pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+              "    pm.expect(['GOOGLE_OAUTH_DISABLED', 'GOOGLE_OAUTH_NOT_CONFIGURED']).to.include(body.code);",
+              "  }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/oauth/google/login?mode=json",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "oauth", "google", "login"],
+          "query": [
+            { "key": "mode", "value": "json" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "18. Google OAuth — Callback Error Path (access_denied)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Returns 401 GOOGLE_AUTH_DENIED (when enabled) or 404/503 RFC 9457', () => {",
+              "  const code = pm.response.code;",
+              "  pm.expect([401, 404, 503]).to.include(code);",
+              "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+              "  const body = pm.response.json();",
+              "  if (code === 401) {",
+              "    pm.expect(body.code).to.eql('GOOGLE_AUTH_DENIED');",
+              "  } else {",
+              "    pm.expect(['GOOGLE_OAUTH_DISABLED', 'GOOGLE_OAUTH_NOT_CONFIGURED']).to.include(body.code);",
+              "  }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/oauth/google/callback?error=access_denied",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "oauth", "google", "callback"],
+          "query": [
+            { "key": "error", "value": "access_denied" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "19. Google OAuth — Exchange Handoff Ticket",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Returns 200 Bearer session (valid ticket) or 401/404/503 RFC 9457', () => {",
+              "  const code = pm.response.code;",
+              "  pm.expect([200, 401, 404, 503]).to.include(code);",
+              "  const body = pm.response.json();",
+              "  if (code === 200) {",
+              "    pm.expect(body.token_type).to.eql('Bearer');",
+              "    pm.expect(body.access_token).to.be.a('string').and.not.empty;",
+              "    pm.collectionVariables.set('accessToken', body.access_token);",
+              "  } else {",
+              "    pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json');",
+              "    pm.expect(['INVALID_OAUTH_TICKET', 'GOOGLE_OAUTH_DISABLED', 'GOOGLE_OAUTH_NOT_CONFIGURED']).to.include(body.code);",
+              "  }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"ticket\": \"{{googleTicket}}\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/oauth/google/exchange",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "oauth", "google", "exchange"]
         }
       }
     }

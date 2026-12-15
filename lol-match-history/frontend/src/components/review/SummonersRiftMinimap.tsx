@@ -294,46 +294,81 @@ export function SummonersRiftMinimap({
           </div>
         )}
 
-        {/* 10 Champion Position Pins */}
-        {allPlayers.map((pl) => {
-          if (pl.x === null || pl.y === null) return null;
-          const pos = toMapPercent(pl.x, pl.y);
-          const champ = catalog?.champions[String(pl.participant.championId)];
-          return (
-            <div
-              key={pl.participant.puuid}
-              title={`${champ?.name || `#${pl.participant.championId}`} (${pl.participant.riotId || ""})`}
-              className={`absolute -translate-x-1/2 -translate-y-1/2 transition-all duration-200 ${
-                pl.participant.isFocus ? "z-30" : pl.isFriendly ? "z-25" : "z-20"
-              }`}
-              style={{ left: `${pos.left}%`, top: `${pos.top}%` }}
-            >
+        {/* 10 Champion Position Pins (with slight radial spread when overlapping at an event) */}
+        {(() => {
+          const positioned = allPlayers
+            .filter((pl) => pl.x !== null && pl.y !== null)
+            .map((pl) => ({ pl, pos: toMapPercent(pl.x!, pl.y!) }));
+
+          // Group pins within 2% distance so killer, victim, and assisters around an event stay visible
+          const visited = new Set<number>();
+          const displayCoords = positioned.map(({ pos }) => ({ ...pos }));
+          for (let i = 0; i < positioned.length; i++) {
+            if (visited.has(i)) continue;
+            const cluster = [i];
+            visited.add(i);
+            for (let j = i + 1; j < positioned.length; j++) {
+              if (visited.has(j)) continue;
+              const dx = positioned[j]!.pos.left - positioned[i]!.pos.left;
+              const dy = positioned[j]!.pos.top - positioned[i]!.pos.top;
+              if (Math.hypot(dx, dy) < 2.2) {
+                cluster.push(j);
+                visited.add(j);
+              }
+            }
+            if (cluster.length > 1) {
+              const cx = cluster.reduce((sum, idx) => sum + positioned[idx]!.pos.left, 0) / cluster.length;
+              const cy = cluster.reduce((sum, idx) => sum + positioned[idx]!.pos.top, 0) / cluster.length;
+              const radius = cluster.length === 2 ? 2.4 : 3.2;
+              cluster.forEach((idx, k) => {
+                const angle = (2 * Math.PI * k) / cluster.length - Math.PI / 4;
+                displayCoords[idx] = {
+                  left: Math.max(3, Math.min(97, cx + Math.cos(angle) * radius)),
+                  top: Math.max(3, Math.min(97, cy + Math.sin(angle) * radius)),
+                };
+              });
+            }
+          }
+
+          return positioned.map(({ pl }, idx) => {
+            const pos = displayCoords[idx]!;
+            const champ = catalog?.champions[String(pl.participant.championId)];
+            return (
               <div
-                className={`h-7 w-7 overflow-hidden rounded-full border-2 bg-zinc-950 shadow-md ${
-                  pl.participant.isFocus
-                    ? "border-[#E2C078] ring-2 ring-[#E2C078]/50"
-                    : pl.isFriendly
-                      ? "border-[#2EE5A5]"
-                      : "border-[#F43F5E]"
-                } ${pl.isDead ? "opacity-45 grayscale" : ""}`}
+                key={pl.participant.puuid}
+                title={`${champ?.name || `#${pl.participant.championId}`} (${pl.participant.riotId || ""})`}
+                className={`absolute -translate-x-1/2 -translate-y-1/2 transition-all duration-200 ${
+                  pl.participant.isFocus ? "z-30" : pl.isFriendly ? "z-25" : "z-20"
+                }`}
+                style={{ left: `${pos.left}%`, top: `${pos.top}%` }}
               >
-                {champ?.imageUrl ? (
-                  <img
-                    src={champ.imageUrl}
-                    alt={champ.name}
-                    width={28}
-                    height={28}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <span className="flex h-full w-full items-center justify-center text-[9px] font-bold text-zinc-300">
-                    {pl.participant.championId}
-                  </span>
-                )}
+                <div
+                  className={`h-7 w-7 overflow-hidden rounded-full border-2 bg-zinc-950 shadow-md ${
+                    pl.participant.isFocus
+                      ? "border-[#E2C078] ring-2 ring-[#E2C078]/50"
+                      : pl.isFriendly
+                        ? "border-[#2EE5A5]"
+                        : "border-[#F43F5E]"
+                  } ${pl.isDead ? "opacity-45 grayscale" : ""}`}
+                >
+                  {champ?.imageUrl ? (
+                    <img
+                      src={champ.imageUrl}
+                      alt={champ.name}
+                      width={28}
+                      height={28}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-full w-full items-center justify-center text-[9px] font-bold text-zinc-300">
+                      {pl.participant.championId}
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          });
+        })()}
       </div>
 
       {/* Selected Event Strip Below Minimap */}
