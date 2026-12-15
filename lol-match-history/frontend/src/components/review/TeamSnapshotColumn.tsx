@@ -7,7 +7,10 @@ import type {
   PlayerSnapshot,
   TeamObjectivesSnapshot,
 } from "@/lib/review-snapshot";
-import type { StaticCatalogResponse } from "@/types/api";
+import type {
+  AnalyticsPlayerContribution,
+  StaticCatalogResponse,
+} from "@/types/api";
 
 interface TeamSnapshotColumnProps {
   title: string;
@@ -15,6 +18,8 @@ interface TeamSnapshotColumnProps {
   stats: TeamObjectivesSnapshot;
   players: PlayerSnapshot[];
   catalog: StaticCatalogResponse | null;
+  contributionsByPuuid?: Record<string, AnalyticsPlayerContribution>;
+  mvpPuuid?: string | null;
 }
 
 export function TeamSnapshotColumn({
@@ -23,6 +28,8 @@ export function TeamSnapshotColumn({
   stats,
   players,
   catalog,
+  contributionsByPuuid,
+  mvpPuuid,
 }: TeamSnapshotColumnProps) {
   const isFriendly = side === "friendly";
 
@@ -84,6 +91,9 @@ export function TeamSnapshotColumn({
           const champ = catalog?.champions[String(p.championId)];
           const keystone =
             p.keystoneId !== null ? catalog?.runes[String(p.keystoneId)] : undefined;
+          const contrib = contributionsByPuuid?.[p.puuid];
+          const totalWpa = contrib?.totalImpact ?? null;
+          const isMvp = Boolean(mvpPuuid && p.puuid === mvpPuuid && totalWpa !== null && totalWpa > 0);
 
           return (
             <div
@@ -172,12 +182,33 @@ export function TeamSnapshotColumn({
                 </div>
               </div>
 
-              {/* KDA & CS */}
+              {/* KDA, CS & WPA% */}
               <div className="min-w-0 flex-1 px-1">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-zinc-100">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-zinc-100">
                   <span className="font-mono">
                     {snap.kills} / {snap.deaths} / {snap.assists}
                   </span>
+                  {totalWpa !== null && (
+                    <span
+                      title={`Đóng góp WPA% — Giao tranh: ${contrib!.combatImpact >= 0 ? "+" : ""}${contrib!.combatImpact.toFixed(1)}% | Mục tiêu: ${contrib!.objectiveImpact >= 0 ? "+" : ""}${contrib!.objectiveImpact.toFixed(1)}% | Đi đường: ${contrib!.laningImpact >= 0 ? "+" : ""}${contrib!.laningImpact.toFixed(1)}%`}
+                      className={`inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        totalWpa >= 0
+                          ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                          : "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                      }`}
+                    >
+                      {totalWpa >= 0 ? "+" : ""}
+                      {totalWpa.toFixed(1)}% WPA
+                    </span>
+                  )}
+                  {isMvp && (
+                    <span
+                      title="Người chơi đóng góp WPA% cao nhất trận"
+                      className="inline-flex items-center rounded border border-amber-400/50 bg-amber-500/20 px-1 py-0.5 font-mono text-[9px] font-bold text-amber-300"
+                    >
+                      MVP
+                    </span>
+                  )}
                 </div>
                 <div className="mt-0.5 text-[11px] text-zinc-400">
                   {snap.kda.toFixed(2)} KDA
