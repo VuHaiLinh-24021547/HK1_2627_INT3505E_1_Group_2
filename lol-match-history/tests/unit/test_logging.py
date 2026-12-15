@@ -30,5 +30,7 @@ def test_configure_logging_does_not_duplicate_handlers():
     create_app("test")
     create_app("test")
     app_logger = logging.getLogger("app")
-    tagged = [h for h in app_logger.handlers if getattr(h, "_riftreview_stream_handler", False)]
-    assert len(tagged) == 1
+    db_handlers = [h for h in app_logger.handlers if getattr(h, "_riftreview_db_handler", False)]
+    stream_handlers = [h for h in app_logger.handlers if isinstance(h, logging.StreamHandler)]
+    assert len(db_handlers) == 1
+    assert len(stream_handlers) == 0

@@ -235,27 +235,59 @@ export function computeSnapshotAtTime(
       ? (clampedMs - pfPrev.timestampMs) / (pfNext.timestampMs - pfPrev.timestampMs)
       : 0;
 
-  // 3. K/D/A & recent death timers from killEvents up to clampedMs
+  // 3. K/D/A, recent death timers, and event-based position anchors (kills, objectives, towers)
   const killsByPid = new Map<number, number>();
   const deathsByPid = new Map<number, number>();
   const assistsByPid = new Map<number, number>();
   const lastDeathMsByPid = new Map<number, number>();
+  const lastDeathPosByPid = new Map<number, { x: number; y: number }>();
+  const eventAnchorsByPid = new Map<number, Array<{ ts: number; x: number; y: number }>>();
+
+  const windowStartMs = pfPrev?.timestampMs ?? 0;
+  const windowEndMs = pfNext?.timestampMs ?? clampedMs;
+
+  const pushAnchor = (pid: number | null | undefined, ts: number, pos?: { x: number; y: number } | null) => {
+    if (!pid || !pos || typeof pos.x !== "number" || typeof pos.y !== "number") return;
+    if (ts < windowStartMs || ts > windowEndMs) return;
+    const list = eventAnchorsByPid.get(pid) ?? [];
+    list.push({ ts, x: pos.x, y: pos.y });
+    eventAnchorsByPid.set(pid, list);
+  };
 
   const killEvents = review.timeline?.killEvents ?? [];
   const useKillEvents = killEvents.length > 0 && !isNearEnd;
-  if (useKillEvents) {
-    for (const ev of killEvents) {
-      if (ev.timestampMs > clampedMs) break;
-      if (ev.killerId) {
-        killsByPid.set(ev.killerId, (killsByPid.get(ev.killerId) ?? 0) + 1);
+  for (const ev of killEvents) {
+    // Anchor killer, victim, and assisters to the fight coordinates within this 1-minute window
+    pushAnchor(ev.killerId, ev.timestampMs, ev.position);
+    pushAnchor(ev.victimId, ev.timestampMs, ev.position);
+    for (const aid of ev.assistingParticipantIds) {
+      pushAnchor(aid, ev.timestampMs, ev.position);
+    }
+
+    if (!useKillEvents || ev.timestampMs > clampedMs) continue;
+    if (ev.killerId) {
+      killsByPid.set(ev.killerId, (killsByPid.get(ev.killerId) ?? 0) + 1);
+    }
+    if (ev.victimId) {
+      deathsByPid.set(ev.victimId, (deathsByPid.get(ev.victimId) ?? 0) + 1);
+      lastDeathMsByPid.set(ev.victimId, ev.timestampMs);
+      if (ev.position && typeof ev.position.x === "number" && typeof ev.position.y === "number") {
+        lastDeathPosByPid.set(ev.victimId, { x: ev.position.x, y: ev.position.y });
+      } else {
+        lastDeathPosByPid.delete(ev.victimId);
       }
-      if (ev.victimId) {
-        deathsByPid.set(ev.victimId, (deathsByPid.get(ev.victimId) ?? 0) + 1);
-        lastDeathMsByPid.set(ev.victimId, ev.timestampMs);
-      }
-      for (const aid of ev.assistingParticipantIds) {
-        assistsByPid.set(aid, (assistsByPid.get(aid) ?? 0) + 1);
-      }
+    }
+    for (const aid of ev.assistingParticipantIds) {
+      assistsByPid.set(aid, (assistsByPid.get(aid) ?? 0) + 1);
+    }
+  }
+
+  // Also anchor objective/building killers & assisters from keyEvents (Dragon, Baron, Herald, Towers)
+  for (const ev of review.timeline?.keyEvents ?? []) {
+    if (ev.type !== "ELITE_MONSTER_KILL" && ev.type !== "BUILDING_KILL") continue;
+    pushAnchor(ev.killerId, ev.timestampMs, ev.position);
+    for (const aid of ev.assistingParticipantIds ?? []) {
+      pushAnchor(aid, ev.timestampMs, ev.position);
     }
   }
 
@@ -280,20 +312,60 @@ export function computeSnapshotAtTime(
         ? Math.round(s1.cs + ((s2?.cs ?? s1.cs) - s1.cs) * pfRatio)
         : p.csTotal;
 
-    const x =
-      s1 && s1.x !== null && s1.x !== undefined
-        ? Math.round(
-            s1.x +
-              (((s2?.x ?? s1.x) - s1.x) * pfRatio),
-          )
-        : null;
-    const y =
-      s1 && s1.y !== null && s1.y !== undefined
-        ? Math.round(
-            s1.y +
-              (((s2?.y ?? s1.y) - s1.y) * pfRatio),
-          )
-        : null;
+    const lastDeath =
+      p.participantId !== null ? lastDeathMsByPid.get(p.participantId) : undefined;
+    const lastDeathPos =
+      p.participantId !== null ? lastDeathPosByPid.get(p.participantId) : undefined;
+    const estimatedRespawnMs = Math.min(55_000, (10 + level * 2.2) * 1000);
+    const remainingDeathMs =
+      lastDeath !== undefined ? lastDeath + estimatedRespawnMs - clampedMs : 0;
+    const isDead = remainingDeathMs > 0;
+
+    // Dead champions stay pinned at their death location; living champions interpolate
+    // piecewise through event anchors (kills, objectives, towers) between 1-minute frames.
+    let x: number | null = null;
+    let y: number | null = null;
+    if (isDead) {
+      x = lastDeathPos ? Math.round(lastDeathPos.x) : (s1?.x ?? null);
+      y = lastDeathPos ? Math.round(lastDeathPos.y) : (s1?.y ?? null);
+    } else {
+      const anchors: Array<{ ts: number; x: number; y: number; isEvent: boolean }> = [];
+      if (pfPrev && s1 && s1.x !== null && s1.x !== undefined && s1.y !== null && s1.y !== undefined) {
+        anchors.push({ ts: pfPrev.timestampMs, x: s1.x, y: s1.y, isEvent: false });
+      }
+      const evAnchors = p.participantId !== null ? (eventAnchorsByPid.get(p.participantId) ?? []) : [];
+      for (const ea of evAnchors) {
+        anchors.push({ ...ea, isEvent: true });
+      }
+      if (
+        pfNext &&
+        pfNext.timestampMs > (pfPrev?.timestampMs ?? -1) &&
+        s2 &&
+        s2.x !== null &&
+        s2.x !== undefined &&
+        s2.y !== null &&
+        s2.y !== undefined
+      ) {
+        anchors.push({ ts: pfNext.timestampMs, x: s2.x, y: s2.y, isEvent: false });
+      }
+
+      if (anchors.length > 0) {
+        anchors.sort((a, b) => a.ts - b.ts || Number(a.isEvent) - Number(b.isEvent));
+        let aPrev = anchors[0]!;
+        let aNext = anchors[anchors.length - 1]!;
+        for (const a of anchors) {
+          if (a.ts <= clampedMs) aPrev = a;
+          if (a.ts >= clampedMs) {
+            aNext = a;
+            break;
+          }
+        }
+        const ratio =
+          aNext.ts > aPrev.ts ? (clampedMs - aPrev.ts) / (aNext.ts - aPrev.ts) : 0;
+        x = Math.round(aPrev.x + (aNext.x - aPrev.x) * ratio);
+        y = Math.round(aPrev.y + (aNext.y - aPrev.y) * ratio);
+      }
+    }
 
     const kills =
       useKillEvents && p.participantId !== null
@@ -312,12 +384,6 @@ export function computeSnapshotAtTime(
       (cs / (isNearEnd ? Math.max(review.gameDuration / 60, 1) : minutesElapsed)).toFixed(2),
     );
 
-    const lastDeath =
-      p.participantId !== null ? lastDeathMsByPid.get(p.participantId) : undefined;
-    const estimatedRespawnMs = Math.min(55_000, (10 + level * 2.2) * 1000);
-    const remainingDeathMs =
-      lastDeath !== undefined ? lastDeath + estimatedRespawnMs - clampedMs : 0;
-
     return {
       participant: p,
       level,
@@ -331,8 +397,8 @@ export function computeSnapshotAtTime(
       items: reconstructItemsAtTime(p, review, clampedMs, isNearEnd),
       x,
       y,
-      isDead: remainingDeathMs > 0,
-      deathTimerSec: remainingDeathMs > 0 ? Math.ceil(remainingDeathMs / 1000) : 0,
+      isDead,
+      deathTimerSec: isDead ? Math.ceil(remainingDeathMs / 1000) : 0,
     };
   };
 

@@ -191,6 +191,7 @@ def test_sync_job_failure_records_error_safely(app, seeded_db):
 
 def test_enqueue_sync_job_thread_and_rq_fallback(tmp_path, monkeypatch):
     db_file = tmp_path / "thread_sync.db"
+    monkeypatch.setattr(DevLiteConfig, "SECRET_KEY", "test-thread-secret-key")
     monkeypatch.setattr(DevLiteConfig, "SQLALCHEMY_DATABASE_URI", f"sqlite:///{db_file.as_posix()}")
     app = create_app("devlite")
     app.config["RIOT_API_KEY"] = "RGAPI-thread-test"

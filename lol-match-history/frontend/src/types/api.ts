@@ -205,6 +205,8 @@ export interface TimelineParticipantFrame {
 export interface TimelineKeyEvent {
   timestampMs: number;
   type: string;
+  killerId?: number | null;
+  assistingParticipantIds?: number[];
   killerTeamId?: number | null;
   teamId?: number | null;
   monsterType?: string | null;
