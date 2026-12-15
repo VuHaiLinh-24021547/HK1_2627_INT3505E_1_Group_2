@@ -66,7 +66,8 @@ def create_app(config_name: str | None = None) -> Flask:
     init_redis(app)
 
     # Instrument Flask with OpenTelemetry BEFORE registering before_request so spans are active first
-    from .api.rate_limit import enforce_rate_limit
+    from .api.rate_limit import detect_injection_attempt, enforce_rate_limit
+    from .services.log_retention import maybe_auto_prune_logs
     from .tracing import active_otel_trace_id, init_tracing
 
     init_tracing(app)
@@ -75,6 +76,7 @@ def create_app(config_name: str | None = None) -> Flask:
     def _assign_trace_id():
         g.trace_id = active_otel_trace_id() or uuid.uuid4().hex
         g.request_start_time = time.perf_counter()
+        detect_injection_attempt()
         enforce_rate_limit()
 
     @app.after_request
@@ -111,6 +113,7 @@ def create_app(config_name: str | None = None) -> Flask:
                 "duration_ms": duration_ms,
             },
         )
+        maybe_auto_prune_logs()
         return response
 
     # Register /api/v1 blueprints, RFC 9457 error handlers, CLI commands, and Prometheus RED metrics

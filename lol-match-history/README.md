@@ -20,7 +20,7 @@ REST API backend (Flask 3 + SQLAlchemy 2 + Redis + LightGBM) và giao diện Web
 - **Tích hợp Riot API & Data Dragon:** Hỗ trợ định tuyến 14 khu vực (`platform` / `asia` / `sea` / `europe` / `americas`), Token Bucket 2 tầng + xử lý `429 Retry-After`, lazy-fetch `match_timelines`, và cache Data Dragon có `ETag` / `304 Not Modified`.
 - **Pipeline Machine Learning (LightGBM):** Crawler bot (`flask crawl-matches`), Feature Engineering (`initial_win_rate` 5 đường, scaling 3 pha, Leave-One-Match-Out chống target leakage), huấn luyện mô hình (`flask train-win-model`), lưu định dạng JSON + chữ ký HMAC-SHA256 (loại bỏ `pickle`), cache RAM và suy luận đồ thị Win Probability theo từng sự kiện (`MM:SS`) & đóng góp người chơi (WPA%) trong `/matches/<matchId>/review`.
 - **Observability (Metrics, Traces & Logs):** Xuất Prometheus RED metrics tại `GET /metrics` (`prometheus-flask-exporter`), theo dõi phân tán bằng OpenTelemetry (`opentelemetry-instrumentation-flask`, hỗ trợ OTLP/Jaeger & W3C `traceparent`), và ghi log vào bảng `app_logs` trong database — đồng bộ qua chung một `trace_id` (`X-Trace-Id`).
-- **Bảo mật nâng cao:** Redis Rate Limiting theo IP (`/oauth/*` và `/api/v1/*`), HTTP Security Headers (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `HSTS`), và lệnh `flask prune-logs` dọn log cũ theo retention policy.
+- **Bảo mật nâng cao:** Redis Rate Limiting theo IP (`/oauth/*` và `/api/v1/*`), phát hiện SQLi/XSS/Path Traversal/SSTI + Prometheus Alert Rules (`prometheus_alerts.yml`), HTTP Security Headers (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `HSTS`), và tự động xóa log `app_logs` quá 7 ngày (`LOG_AUTO_PRUNE_ENABLED` + CLI `flask prune-logs`).
 - **Next.js 15 BFF Proxy (`/api/lol/*`) & Giao diện Web:** Tự động cấp/cache/làm mới JWT `RS256` ở server-side (không lộ `client_secret` hay `RIOT_API_KEY` ra trình duyệt), xử lý CORS và chặn truy cập trực tiếp `/oauth/*`; hỗ trợ tra cứu Riot ID, hồ sơ người chơi, nút đồng bộ hiển thị đếm ngược cooldown 120s, lịch sử đấu phân trang cursor + bộ lọc (`queueId`, `championId`) và trang xem chi tiết hậu trận.
 - **Chế độ chạy linh hoạt:** Hỗ trợ `DevLite` (SQLite + `fakeredis` + background thread, không cần cài Docker/Postgres/Redis) và `Dev`/`Prod` (PostgreSQL + Redis + RQ).
 
@@ -59,6 +59,7 @@ lol-match-history/
 │   ├── services/
 │   │   ├── crawler_service.py  # Snowball BFS crawler thu thập trận thật
 │   │   ├── ddragon_service.py  # Data Dragon catalog, ETag & offline fallback
+│   │   ├── log_retention.py    # Tự động xóa log app_logs quá 7 ngày (Redis lock throttle)
 │   │   ├── player_service.py   # Tra cứu hồ sơ Redis -> DB -> Riot API
 │   │   ├── riot_client.py      # Riot HTTP client, routing 14 khu vực & Token Bucket
 │   │   ├── sync_service.py     # Đồng bộ bất đồng bộ, dedup match_id, RQ/thread worker
@@ -68,6 +69,10 @@ lol-match-history/
 │       ├── model.py         # Huấn luyện LightGBM & suy luận Match Review / WPA%
 │       └── stats_store.py   # Thống kê kèo đường & scaling (Leave-One-Match-Out)
 ├── docs/
+│   ├── API_DOCS.md                    # Tài liệu API Portal (OpenAPI, Quickstart, Auth, Examples)
+│   ├── FINAL_REPORT.md                # Báo cáo cuối kỳ (Tổng kết, Hạn chế, Bài học, Đóng góp)
+│   ├── TEST_REPORT.md                 # Báo cáo Kiểm thử (Functional/Integration/Security/Performance)
+│   ├── api_consumer_guide.md          # Hướng dẫn cho API Consumers, SLO & Mô hình dịch vụ
 │   ├── openapi.yaml                   # Hợp đồng OpenAPI 3.0.3
 │   ├── qa_performance_security_report.md # Báo cáo Automated Testing, Load Test & Security Review
 │   └── task_assigned.md               # Phân công công việc & backlog Tuần 12–15
@@ -97,7 +102,10 @@ lol-match-history/
 ├── docker-entrypoint.sh     # Tự chạy Alembic migration & seed-demo tùy chọn khi khởi động
 ├── docker-compose.yml       # Trọn bộ 5 services: Postgres 15, Redis 7, API, RQ Worker, Next.js 15
 ├── .env.example             # File mẫu biến môi trường
+├── docker-compose.yml       # Đóng gói toàn bộ stack (Postgres, Redis, API, RQ Worker, Frontend)
+├── Dockerfile               # Docker image cho Backend Flask API & Worker
 ├── prometheus.yml           # Cấu hình Prometheus scrape /metrics của RiftReview API
+├── prometheus_alerts.yml    # Prometheus Alert Rules (DDoS/429 flood, Code Injection, 5xx, p95)
 ├── requirements.txt
 └── pytest.ini
 ```
@@ -314,8 +322,8 @@ flask --app "app:create_app('devlite')" crawl-matches --region vn2 --target 50
 # Huấn luyện mô hình LightGBM Win Probability và lưu ra instance/ml/win_prob_model.pkl (+ .sig)
 flask --app "app:create_app('devlite')" train-win-model
 
-# Dọn dẹp log cũ hơn 30 ngày trong bảng app_logs
-flask --app "app:create_app('devlite')" prune-logs --days 30
+# Dọn dẹp thủ công log cũ hơn 7 ngày trong bảng app_logs (mặc định hệ thống tự chạy mỗi giờ)
+flask --app "app:create_app('devlite')" prune-logs --days 7
 ```
 
 ### Tài liệu API (Swagger UI)
@@ -329,15 +337,16 @@ Sau khi khởi động server, truy cập:
 
 Cả 3 trụ cột telemetry đều liên kết chung qua `trace_id` (32 ký tự hex từ OpenTelemetry span đang hoạt động, tự động gắn vào header `X-Trace-Id`, trường `traceId` của lỗi RFC 9457 và bảng `app_logs`):
 
-1. **Metrics (`GET /metrics` & Prometheus UI):** Xuất Prometheus RED metrics (`riftreview_http_request_duration_seconds_*`, `riftreview_http_errors_total`) gom theo `url_rule`. File cấu hình sẵn tại [`prometheus.yml`](prometheus.yml):
+1. **Metrics (`GET /metrics` & Prometheus Alerts):** Xuất Prometheus RED metrics (`riftreview_http_request_duration_seconds_*`, `riftreview_http_errors_total`) và security counter (`riftreview_security_events_total`) gom theo `url_rule`. File cấu hình sẵn tại [`prometheus.yml`](prometheus.yml) và [`prometheus_alerts.yml`](prometheus_alerts.yml):
 
 ```bash
-# Chạy Prometheus (UI: http://localhost:9090) scrape Flask ở cổng 5000
+# Chạy Prometheus (UI: http://localhost:9090 | Alerts: http://localhost:9090/alerts)
 cd lol-match-history
 docker run -d --name prometheus \
   --add-host=host.docker.internal:host-gateway \
   -p 9090:9090 \
   -v "$(pwd)/prometheus.yml:/etc/prometheus/prometheus.yml" \
+  -v "$(pwd)/prometheus_alerts.yml:/etc/prometheus/prometheus_alerts.yml" \
   prom/prometheus
 ```
 
@@ -369,7 +378,9 @@ sqlite3 instance/devlite.db \
 | `LOG_LEVEL` | `INFO` (`WARNING` ở `test`) | Mức độ log hệ thống (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `LOG_TO_DB` | `true` (`false` ở `test`) | Bật/tắt ghi log vào bảng `app_logs` trong database |
 | `LOG_DB_LEVEL` | `INFO` (`WARNING` ở `prod`) | Mức log tối thiểu được lưu vào bảng `app_logs` |
-| `LOG_RETENTION_DAYS` | `30` | Số ngày lưu giữ log mặc định cho lệnh `flask prune-logs` |
+| `LOG_RETENTION_DAYS` | `7` | Số ngày lưu giữ log `app_logs` mặc định (1 tuần) |
+| `LOG_AUTO_PRUNE_ENABLED` | `true` (`false` ở `test`) | Tự động xóa log quá hạn theo định kỳ `LOG_PRUNE_INTERVAL_SEC` |
+| `LOG_PRUNE_INTERVAL_SEC` | `3600` | Khoảng thời gian tối thiểu giữa 2 lần tự động xóa log (giây) |
 | `RATE_LIMIT_ENABLED` | `true` (`false` ở `test`) | Bật/tắt Redis rate limiting theo IP |
 | `RATE_LIMIT_OAUTH_MAX` | `20` | Số request tối đa / cửa sổ (`RATE_LIMIT_WINDOW_SEC=60s`) cho `/api/v1/oauth/*` |
 | `RATE_LIMIT_API_MAX` | `120` | Số request tối đa / cửa sổ (`60s`) cho `/api/v1/*` |
@@ -421,7 +432,7 @@ sqlite3 instance/devlite.db \
 cd lol-match-history
 source .venv/bin/activate
 
-# Chạy toàn bộ unit & integration tests backend (117 tests)
+# Chạy toàn bộ unit & integration tests backend (116 tests)
 pytest
 
 # Kiểm tra độ phủ mã nguồn theo ngưỡng nghiệm thu (>= 85%)

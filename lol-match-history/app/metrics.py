@@ -1,11 +1,20 @@
 """Prometheus RED metrics (Rate, Errors, Duration) powered by prometheus-flask-exporter."""
 from __future__ import annotations
 
-from flask import Flask, request
+from flask import Flask, current_app, has_app_context, request
 from prometheus_client import CollectorRegistry, Counter
 from prometheus_flask_exporter import PrometheusMetrics
 
 _DURATION_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0)
+
+
+def record_security_event(event_type: str, vector: str = "generic") -> None:
+    """Increment the Prometheus security events counter when metrics are enabled."""
+    if not has_app_context():
+        return
+    counter = current_app.extensions.get("prometheus_security_counter")
+    if counter is not None:
+        counter.labels(event_type=event_type, vector=vector).inc()
 
 
 def init_metrics(app: Flask) -> PrometheusMetrics | None:
@@ -37,6 +46,13 @@ def init_metrics(app: Flask) -> PrometheusMetrics | None:
         registry=registry,
     )
 
+    security_counter = Counter(
+        "riftreview_security_events_total",
+        "Total detected security events (rate_limit, injection_attempt)",
+        labelnames=("event_type", "vector"),
+        registry=registry,
+    )
+
     @app.after_request
     def _record_error_metric(response):
         if request.path != "/metrics" and response.status_code >= 400:
@@ -52,4 +68,5 @@ def init_metrics(app: Flask) -> PrometheusMetrics | None:
 
     app.extensions["prometheus_metrics"] = metrics
     app.extensions["prometheus_registry"] = registry
+    app.extensions["prometheus_security_counter"] = security_counter
     return metrics

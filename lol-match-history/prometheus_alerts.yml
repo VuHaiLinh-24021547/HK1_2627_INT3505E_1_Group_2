@@ -1,0 +1,42 @@
+groups:
+  - name: riftreview_security_and_slo_alerts
+    rules:
+      - alert: PotentialDDoSOrRateLimitFlood
+        expr: sum(rate(riftreview_security_events_total{event_type="rate_limit"}[1m])) > 5
+        for: 30s
+        labels:
+          severity: critical
+          category: security
+        annotations:
+          summary: "Potential DDoS or rate-limit flood on RiftReview API"
+          description: "More than 5 req/s are being rejected with 429 RATE_LIMIT_EXCEEDED over the last 30s."
+
+      - alert: CodeInjectionAttemptDetected
+        expr: increase(riftreview_security_events_total{event_type="injection_attempt"}[5m]) >= 1
+        for: 0s
+        labels:
+          severity: critical
+          category: security
+        annotations:
+          summary: "Code injection attempt detected ({{ $labels.vector }})"
+          description: "Detected {{ $value }} suspicious {{ $labels.vector }} payload(s) in the last 5 minutes."
+
+      - alert: HighHttp5xxErrorRate
+        expr: sum(rate(riftreview_http_errors_total{error_class="5xx"}[5m])) > 1
+        for: 1m
+        labels:
+          severity: critical
+          category: reliability
+        annotations:
+          summary: "High HTTP 5xx error rate on RiftReview API"
+          description: "HTTP 5xx error rate has exceeded 1 req/s for more than 1 minute."
+
+      - alert: HighApiLatencyP95
+        expr: histogram_quantile(0.95, sum by (le, url_rule) (rate(riftreview_http_request_duration_seconds_bucket[5m]))) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+          category: performance
+        annotations:
+          summary: "High p95 latency on {{ $labels.url_rule }}"
+          description: "p95 latency for {{ $labels.url_rule }} has exceeded 500ms for 2 minutes."

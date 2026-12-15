@@ -1,13 +1,51 @@
-"""Redis-backed API rate limiting middleware for /api/v1/* and /api/v1/oauth/*."""
+"""Redis-backed API rate limiting and injection attempt detection for /api/v1/*."""
 from __future__ import annotations
+
+import logging
+import re
+from urllib.parse import unquote
 
 from flask import current_app, g, request
 
 from ..exceptions import ApiError
 from ..extensions import get_redis
+from ..metrics import record_security_event
+
+log = logging.getLogger("app.security")
 
 RATE_LIMIT_PREFIX = "ratelimit:"
 _EXEMPT_PREFIXES = ("/api/v1/health", "/api/v1/docs", "/api/v1/openapi.yaml")
+
+_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("sqli", re.compile(r"(?:\bunion\b\s+\bselect\b|'\s*or\s+['\d]+\s*=\s*['\d]+|;\s*drop\s+table\b)", re.IGNORECASE)),
+    ("xss", re.compile(r"(?:<\s*script\b|javascript\s*:|on(?:error|load)\s*=)", re.IGNORECASE)),
+    ("path_traversal", re.compile(r"(?:\.\./\.\.|%2e%2e%2f|\.\.\\\.\.)", re.IGNORECASE)),
+    ("ssti", re.compile(r"\{\{.*(?:__class__|__mro__|__subclasses__|config\.items).*\}\}", re.IGNORECASE)),
+)
+
+
+def detect_injection_attempt() -> str | None:
+    """Inspect request path, query string, and small body for common injection signatures."""
+    if not request.path.startswith("/api/v1/"):
+        return None
+    parts = [unquote(request.path), unquote(request.query_string.decode("utf-8", errors="ignore"))]
+    if request.method in {"POST", "PUT", "PATCH"} and (request.content_length or 0) <= 16384:
+        raw = request.get_data(cache=True)
+        if raw:
+            parts.append(raw.decode("utf-8", errors="ignore"))
+    sample = "\n".join(parts)
+    for vector, pattern in _INJECTION_PATTERNS:
+        if pattern.search(sample):
+            record_security_event("injection_attempt", vector)
+            log.warning(
+                "Potential %s injection attempt from ip=%s on %s %s",
+                vector,
+                _client_ip(),
+                request.method,
+                request.path,
+            )
+            return vector
+    return None
 
 
 def _client_ip() -> str:
@@ -59,6 +97,7 @@ def enforce_rate_limit() -> None:
     g.rate_limit_headers = rl_headers
 
     if count > limit:
+        record_security_event("rate_limit", bucket)
         raise ApiError(
             429,
             "RATE_LIMIT_EXCEEDED",
