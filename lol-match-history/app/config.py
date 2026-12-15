@@ -33,6 +33,19 @@ class Config:
     JSON_SORT_KEYS = False
     API_VERSION = "1.0.0"
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+    LOG_TO_DB = os.getenv("LOG_TO_DB", "true").lower() in {"1", "true", "yes"}
+    LOG_DB_LEVEL = os.getenv("LOG_DB_LEVEL", "INFO").upper()
+    LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", "30"))
+
+    RATE_LIMIT_ENABLED = os.getenv("RATE_LIMIT_ENABLED", "true").lower() in {"1", "true", "yes"}
+    RATE_LIMIT_WINDOW_SEC = int(os.getenv("RATE_LIMIT_WINDOW_SEC", "60"))
+    RATE_LIMIT_OAUTH_MAX = int(os.getenv("RATE_LIMIT_OAUTH_MAX", "20"))
+    RATE_LIMIT_API_MAX = int(os.getenv("RATE_LIMIT_API_MAX", "120"))
+    METRICS_ENABLED = os.getenv("METRICS_ENABLED", "true").lower() in {"1", "true", "yes"}
+    OTEL_ENABLED = os.getenv("OTEL_ENABLED", "true").lower() in {"1", "true", "yes"}
+    OTEL_SERVICE_NAME = os.getenv("OTEL_SERVICE_NAME", "riftreview-api")
+    OTEL_EXPORTER_OTLP_ENDPOINT = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+    OTEL_CONSOLE_EXPORT = os.getenv("OTEL_CONSOLE_EXPORT", "false").lower() in {"1", "true", "yes"}
     PROBLEM_TYPE_BASE = os.getenv("PROBLEM_TYPE_BASE", "https://lol-match-history.local/errors/")
 
     SQLALCHEMY_DATABASE_URI = os.getenv(
@@ -108,6 +121,8 @@ class DevLiteConfig(Config):
 class TestConfig(Config):
     TESTING = True
     LOG_LEVEL = "WARNING"
+    LOG_TO_DB = False
+    RATE_LIMIT_ENABLED = False
     SECRET_KEY = "test-secret-key"
     RIOT_API_KEY = ""
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
@@ -125,6 +140,7 @@ class ProdConfig(Config):
     DEBUG = False
     USE_FAKE_REDIS = False
     ENABLE_DEV_OAUTH = False
+    LOG_DB_LEVEL = os.getenv("LOG_DB_LEVEL", "WARNING").upper()
     GOOGLE_OAUTH_ENABLED = os.getenv("GOOGLE_OAUTH_ENABLED", "true").lower() in {"1", "true", "yes"}
     JWT_JWKS_URL = os.getenv("JWT_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs")
     SYNC_MODE = os.getenv("SYNC_MODE", "rq")
@@ -152,6 +168,10 @@ _POSITIVE_CONFIG_KEYS = (
     "JWT_ACCESS_TTL_SEC",
     "GOOGLE_STATE_TTL_SEC",
     "GOOGLE_TICKET_TTL_SEC",
+    "RATE_LIMIT_WINDOW_SEC",
+    "RATE_LIMIT_OAUTH_MAX",
+    "RATE_LIMIT_API_MAX",
+    "LOG_RETENTION_DAYS",
 )
 
 
@@ -170,6 +190,8 @@ def validate_config(cfg: Mapping[str, Any], env_name: str) -> None:
         raise RuntimeError(f"Config 'RIOT_MAX_RETRIES' must be >= 0 (got {retries!r}).")
 
     if env_name == "prod":
+        if cfg.get("ENABLE_DEV_OAUTH"):
+            raise RuntimeError("ENABLE_DEV_OAUTH must be disabled in production mode.")
         has_jwt_key = bool(cfg.get("JWT_PUBLIC_KEY_PEM"))
         has_jwks = bool(cfg.get("JWT_JWKS_URL"))
         has_google = bool(cfg.get("GOOGLE_OAUTH_ENABLED") and cfg.get("GOOGLE_CLIENT_ID"))

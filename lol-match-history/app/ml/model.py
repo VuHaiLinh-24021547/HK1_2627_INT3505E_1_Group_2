@@ -1,17 +1,22 @@
 """LightGBM Win Probability training, persistence, and Match Review WPA% inference."""
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import logging
 import math
-import pickle
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from flask import current_app
-from lightgbm import LGBMClassifier
+from lightgbm import Booster, LGBMClassifier
 from sklearn.metrics import log_loss, roc_auc_score
 from sqlalchemy import select
+
+log = logging.getLogger("app.ml.model")
 
 from ..extensions import db
 from ..models import Match, MatchParticipant, MatchTimeline
@@ -55,16 +60,57 @@ def heuristic_blue_win_prob(state: dict[str, Any]) -> float:
     return float(1.0 / (1.0 + math.exp(-z)))
 
 
+def _sig_path(model_path: Path) -> Path:
+    return model_path.with_name(model_path.name + ".sig")
+
+
+def _compute_hmac_hex(raw: bytes, secret: str) -> str:
+    return hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+
+
 def load_win_model(model_path: str | Path | None = None) -> dict[str, Any] | None:
-    """Load persisted LightGBM model bundle from disk, or return `None` if missing."""
+    """Load persisted safe JSON LightGBM bundle with HMAC verification & in-memory caching."""
     path = Path(model_path) if model_path is not None else _default_model_path()
     if not path.is_file():
         return None
-    with path.open("rb") as f:
-        bundle = pickle.load(f)
-    if isinstance(bundle, dict) and "model" in bundle and "stats_store" in bundle:
-        return bundle
-    return None
+
+    mtime_ns = path.stat().st_mtime_ns
+    cache_key = (str(path.resolve()), mtime_ns)
+    cache = current_app.extensions.setdefault("ml_model_cache", {})
+    if cache_key in cache:
+        return cache[cache_key]
+
+    raw = path.read_bytes()
+    sig_file = _sig_path(path)
+    secret = str(current_app.config.get("SECRET_KEY") or "")
+    if sig_file.is_file() and secret:
+        expected_sig = sig_file.read_text(encoding="utf-8").strip()
+        actual_sig = _compute_hmac_hex(raw, secret)
+        if not hmac.compare_digest(expected_sig, actual_sig):
+            log.warning("Rejected ML model at %s: HMAC signature mismatch (possible tampering).", path)
+            return None
+
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        log.warning("Refusing to load legacy/non-JSON model file at %s; re-run 'flask train-win-model'.", path)
+        return None
+
+    if not isinstance(payload, dict) or payload.get("format") != "lgbm_json_v1":
+        return None
+    booster_str = payload.get("booster_str")
+    stats_store = payload.get("stats_store")
+    if not isinstance(booster_str, str) or not isinstance(stats_store, dict):
+        return None
+
+    bundle = {
+        "model": Booster(model_str=booster_str),
+        "stats_store": stats_store,
+        "feature_names": payload.get("feature_names") or list(FEATURE_NAMES),
+        "metrics": payload.get("metrics"),
+    }
+    cache[cache_key] = bundle
+    return bundle
 
 
 def _split_matches_by_id(records: list[tuple[Match, list[MatchParticipant], MatchTimeline]]) -> tuple[list, list]:
@@ -182,14 +228,21 @@ def train_win_probability_model(
 
     target_path = Path(output_path) if output_path is not None else _default_model_path()
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    bundle = {
-        "model": clf,
+    bundle_json = {
+        "format": "lgbm_json_v1",
+        "booster_str": clf.booster_.model_to_string(),
         "stats_store": stats_store.to_dict(),
         "feature_names": list(FEATURE_NAMES),
         "metrics": metrics,
     }
-    with target_path.open("wb") as f:
-        pickle.dump(bundle, f)
+    raw_bytes = json.dumps(bundle_json, ensure_ascii=False).encode("utf-8")
+    target_path.write_bytes(raw_bytes)
+    secret = str(current_app.config.get("SECRET_KEY") or "")
+    if secret:
+        _sig_path(target_path).write_text(_compute_hmac_hex(raw_bytes, secret), encoding="utf-8")
+
+    # Invalidate any cached entry for this path
+    current_app.extensions.pop("ml_model_cache", None)
 
     return {**metrics, "modelPath": str(target_path)}
 
@@ -200,7 +253,10 @@ def _predict_blue_probs(states: list[dict[str, Any]], model: Any | None) -> list
     if model is None:
         return [heuristic_blue_win_prob(s) for s in states]
     mat = np.vstack([state_to_feature_vector(s) for s in states])
-    probs = model.predict_proba(mat)[:, 1]
+    if hasattr(model, "predict_proba"):
+        probs = model.predict_proba(mat)[:, 1]
+    else:
+        probs = model.predict(mat)
     return [float(max(0.001, min(0.999, p))) for p in probs]
 
 

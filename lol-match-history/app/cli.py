@@ -579,3 +579,24 @@ def register_cli(app: Flask) -> None:
             f"(AUC={res['auc']}, LogLoss={res['logLoss']}, "
             f"trainMatches={res['trainMatches']}, valMatches={res['valMatches']})."
         )
+
+    @app.cli.command("prune-logs")
+    @click.option(
+        "--days",
+        default=None,
+        type=click.IntRange(min=1, max=3650),
+        help="Delete app_logs older than N days (defaults to LOG_RETENTION_DAYS).",
+    )
+    def prune_logs_command(days: int | None) -> None:
+        """Delete old rows from app_logs according to retention policy."""
+        from datetime import datetime, timedelta, timezone
+        from flask import current_app
+        from sqlalchemy import delete
+        from .models import AppLog
+
+        retention = days if days is not None else int(current_app.config.get("LOG_RETENTION_DAYS", 30))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=retention)
+        result = db.session.execute(delete(AppLog).where(AppLog.created_at < cutoff))
+        db.session.commit()
+        deleted = int(result.rowcount or 0)
+        click.echo(f"Pruned {deleted} app_logs rows older than {retention} day(s).")

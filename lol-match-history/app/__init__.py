@@ -65,17 +65,36 @@ def create_app(config_name: str | None = None) -> Flask:
     migrate.init_app(app, db)
     init_redis(app)
 
-    # Assign a per-request trace ID, expose it via X-Trace-Id, and emit request access logs
+    # Instrument Flask with OpenTelemetry BEFORE registering before_request so spans are active first
+    from .api.rate_limit import enforce_rate_limit
+    from .tracing import active_otel_trace_id, init_tracing
+
+    init_tracing(app)
+
     @app.before_request
     def _assign_trace_id():
-        g.trace_id = uuid.uuid4().hex
+        g.trace_id = active_otel_trace_id() or uuid.uuid4().hex
         g.request_start_time = time.perf_counter()
+        enforce_rate_limit()
 
     @app.after_request
     def _add_trace_header(response):
         trace_id = getattr(g, "trace_id", None)
         if trace_id:
             response.headers["X-Trace-Id"] = trace_id
+        for k, v in (getattr(g, "rate_limit_headers", None) or {}).items():
+            response.headers.setdefault(k, v)
+
+        # HTTP Security Headers
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+        if not request.path.startswith("/api/v1/docs"):
+            response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        if request.is_secure or env_name == "prod":
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
         start = getattr(g, "request_start_time", None)
         duration_ms = round((time.perf_counter() - start) * 1000, 2) if start is not None else 0.0
         level = logging.ERROR if response.status_code >= 500 else (logging.WARNING if response.status_code >= 400 else logging.INFO)
@@ -90,13 +109,15 @@ def create_app(config_name: str | None = None) -> Flask:
         )
         return response
 
-    # Register /api/v1 blueprints, RFC 9457 error handlers, and Flask CLI commands
+    # Register /api/v1 blueprints, RFC 9457 error handlers, CLI commands, and Prometheus RED metrics
     from .api import register_blueprints
     from .api.errors import register_error_handlers
     from .cli import register_cli
+    from .metrics import init_metrics
 
     register_blueprints(app)
     register_error_handlers(app)
     register_cli(app)
+    init_metrics(app)
 
     return app

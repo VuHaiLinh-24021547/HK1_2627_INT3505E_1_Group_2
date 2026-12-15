@@ -14,7 +14,9 @@ REST API backend (Flask 3 + SQLAlchemy 2 + Redis + LightGBM) và giao diện Web
 - **Idempotency-Key (`UUIDv4`):** Chống tạo trùng job đồng bộ (`POST /api/v1/players/<puuid>/sync-jobs`), hỗ trợ replay `202` (`Idempotent-Replayed: true`), `409 Conflict` khi đang xử lý đồng thời, và `422` khi tái sử dụng key với payload khác.
 - **Cursor-based (Keyset) Pagination:** Phân trang lịch sử đấu và danh sách bản vá bằng cursor Base64-URL ký HMAC (`SECRET_KEY`), tránh trùng/sót bản ghi.
 - **Tích hợp Riot API & Data Dragon:** Hỗ trợ định tuyến 14 khu vực (`platform` / `asia` / `sea` / `europe` / `americas`), Token Bucket 2 tầng + xử lý `429 Retry-After`, lazy-fetch `match_timelines`, và cache Data Dragon có `ETag` / `304 Not Modified`.
-- **Pipeline Machine Learning (LightGBM):** Crawler bot (`flask crawl-matches`), Feature Engineering (`initial_win_rate` 5 đường, scaling 3 pha, Leave-One-Match-Out chống target leakage), huấn luyện mô hình (`flask train-win-model`), suy luận đồ thị Win Probability theo từng sự kiện (`MM:SS`) & đóng góp người chơi (WPA%) trong `/matches/<matchId>/review`.
+- **Pipeline Machine Learning (LightGBM):** Crawler bot (`flask crawl-matches`), Feature Engineering (`initial_win_rate` 5 đường, scaling 3 pha, Leave-One-Match-Out chống target leakage), huấn luyện mô hình (`flask train-win-model`), lưu định dạng JSON + chữ ký HMAC-SHA256 (loại bỏ `pickle`), cache RAM và suy luận đồ thị Win Probability theo từng sự kiện (`MM:SS`) & đóng góp người chơi (WPA%) trong `/matches/<matchId>/review`.
+- **Observability (Metrics, Traces & Logs):** Xuất Prometheus RED metrics tại `GET /metrics` (`prometheus-flask-exporter`), theo dõi phân tán bằng OpenTelemetry (`opentelemetry-instrumentation-flask`, hỗ trợ OTLP/Jaeger & W3C `traceparent`), và ghi log vào bảng `app_logs` trong database — đồng bộ qua chung một `trace_id` (`X-Trace-Id`).
+- **Bảo mật nâng cao:** Redis Rate Limiting theo IP (`/oauth/*` và `/api/v1/*`), HTTP Security Headers (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `HSTS`), và lệnh `flask prune-logs` dọn log cũ theo retention policy.
 - **Next.js 15 BFF Proxy (`/api/lol/*`) & Giao diện Web:** Tự động cấp/cache/làm mới JWT `RS256` ở server-side (không lộ `client_secret` hay `RIOT_API_KEY` ra trình duyệt), xử lý CORS và chặn truy cập trực tiếp `/oauth/*`; hỗ trợ tra cứu Riot ID, hồ sơ người chơi, nút đồng bộ hiển thị đếm ngược cooldown 120s, lịch sử đấu phân trang cursor + bộ lọc (`queueId`, `championId`) và trang xem chi tiết hậu trận.
 - **Chế độ chạy linh hoạt:** Hỗ trợ `DevLite` (SQLite + `fakeredis` + background thread, không cần cài Docker/Postgres/Redis) và `Dev`/`Prod` (PostgreSQL + Redis + RQ).
 
@@ -26,25 +28,28 @@ REST API backend (Flask 3 + SQLAlchemy 2 + Redis + LightGBM) và giao diện Web
 lol-match-history/
 ├── app/
 │   ├── __init__.py          # Flask App Factory (create_app), logging & auto RSA keypair (Dev/Test)
-│   ├── cli.py               # CLI: seed-demo, crawl-matches, train-win-model
+│   ├── cli.py               # CLI: seed-demo, clear-demo, crawl-matches, train-win-model, prune-logs
 │   ├── config.py            # DevConfig, DevLiteConfig, TestConfig, ProdConfig (nạp .env)
 │   ├── constants.py         # Hằng số dùng chung & Redis key prefixes
 │   ├── exceptions.py        # Lỗi miền ứng dụng ApiError (tách khỏi tầng HTTP)
 │   ├── extensions.py        # SQLAlchemy, Flask-Migrate, Redis / FakeRedis
-│   ├── logging_config.py    # Cấu hình basic logging & TraceIdFilter theo từng request
-│   ├── models.py            # ORM Models (players, matches, match_participants, match_timelines, static_assets)
+│   ├── logging_config.py    # DatabaseLogHandler (app_logs) & TraceIdFilter theo từng request
+│   ├── metrics.py           # Prometheus RED metrics (/metrics) qua prometheus-flask-exporter
+│   ├── models.py            # ORM Models (players, matches, match_participants, match_timelines, static_assets, app_logs)
+│   ├── tracing.py           # OpenTelemetry FlaskInstrumentor & đồng bộ X-Trace-Id
 │   ├── api/
 │   │   ├── __init__.py      # Blueprint /api/v1 & Swagger UI
-│   │   ├── auth.py          # Xác thực JWT RS256/ES256, scope & Redis jti revocation
+│   │   ├── auth.py          # Xác thực JWT RS256/ES256, Google OIDC JWKS, scope & Redis jti revocation
 │   │   ├── common.py        # Helper validate PUUID, query params & format dùng chung
 │   │   ├── docs.py          # /api/v1/openapi.yaml & /api/v1/docs
 │   │   ├── errors.py        # RFC 9457 error handler
 │   │   ├── health.py        # GET /api/v1/health
 │   │   ├── idempotency.py   # Xử lý Idempotency-Key trên Redis
 │   │   ├── matches.py       # GET /api/v1/matches/<matchId>/review
-│   │   ├── oauth.py         # POST /oauth/tokens & /oauth/revocations (JSON-only)
+│   │   ├── oauth.py         # /oauth/tokens, /oauth/revocations & /oauth/google/*
 │   │   ├── pagination.py    # Keyset cursor encode/decode ký HMAC
 │   │   ├── players.py       # GET /regions/.../players/... & GET /players/<puuid>/matches
+│   │   ├── rate_limit.py    # Redis rate limiter theo IP cho /oauth/* và /api/v1/*
 │   │   ├── static_catalogs.py # GET /static-catalogs & GET /static-catalogs/<patch>
 │   │   └── sync_jobs.py     # POST /players/<puuid>/sync-jobs & GET /sync-jobs/<jobId>
 │   ├── services/
@@ -59,8 +64,9 @@ lol-match-history/
 │       ├── model.py         # Huấn luyện LightGBM & suy luận Match Review / WPA%
 │       └── stats_store.py   # Thống kê kèo đường & scaling (Leave-One-Match-Out)
 ├── docs/
-│   ├── openapi.yaml         # Hợp đồng OpenAPI 3.0.3
-│   └── task_assigned.md     # Phân công công việc & backlog Tuần 12–15
+│   ├── openapi.yaml                   # Hợp đồng OpenAPI 3.0.3
+│   ├── qa_performance_security_report.md # Báo cáo Automated Testing, Load Test & Security Review
+│   └── task_assigned.md               # Phân công công việc & backlog Tuần 12–15
 ├── frontend/                # Next.js 15 (App Router, TypeScript strict) + Tailwind CSS
 │   ├── src/
 │   │   ├── app/
@@ -80,8 +86,9 @@ lol-match-history/
 │   └── tsconfig.json
 ├── migrations/              # Alembic database migrations
 ├── tests/
-│   ├── integration/         # Kiểm thử bảo mật, RFC 9457, OAuth, Idempotency, Cursor & Edge cases
-│   └── unit/                # Kiểm thử services, RiotClient, DDragon, ML, /review, Logging, CLI
+│   ├── integration/         # Kiểm thử bảo mật, RFC 9457, OAuth, Google OIDC, Hardening & Edge cases
+│   ├── load/                # Kịch bản Locust load test (tests/load/locustfile.py)
+│   └── unit/                # Kiểm thử services, RiotClient, DDragon, ML, OpenAPI, Metrics, Tracing, Logging & CLI
 ├── .env.example             # File mẫu biến môi trường
 ├── requirements.txt
 └── pytest.ini
@@ -194,8 +201,11 @@ flask --app "app:create_app('devlite')" seed-demo
 # Thu thập trận đấu xếp hạng thật kèm timeline từ Riot API
 flask --app "app:create_app('devlite')" crawl-matches --region vn2 --target 50
 
-# Huấn luyện mô hình LightGBM Win Probability và lưu ra instance/ml/win_prob_model.pkl
+# Huấn luyện mô hình LightGBM Win Probability và lưu ra instance/ml/win_prob_model.pkl (+ .sig)
 flask --app "app:create_app('devlite')" train-win-model
+
+# Dọn dẹp log cũ hơn 30 ngày trong bảng app_logs
+flask --app "app:create_app('devlite')" prune-logs --days 30
 ```
 
 ### Tài liệu API (Swagger UI)
@@ -203,18 +213,24 @@ flask --app "app:create_app('devlite')" train-win-model
 Sau khi khởi động server, truy cập:
 - Swagger UI: `http://127.0.0.1:5000/api/v1/docs/` (hoặc `http://127.0.0.1:5000/docs`)
 - OpenAPI YAML: `http://127.0.0.1:5000/api/v1/openapi.yaml`
+- Prometheus Metrics: `http://127.0.0.1:5000/metrics`
 
-### Logging & Truy vết (`X-Trace-Id`)
+### Observability: Metrics, Traces & Database Logs (`X-Trace-Id`)
 
-Log được xuất ra `stdout` theo định dạng `%(asctime)s %(levelname)s [%(name)s] trace=%(trace_id)s %(message)s` (tự động gắn `trace_id` khớp với header `X-Trace-Id` và trường `traceId` trong lỗi RFC 9457, không ghi lộ Bearer token hay API key):
+Cả 3 trụ cột telemetry đều liên kết chung qua `trace_id` (32 ký tự hex từ OpenTelemetry span đang hoạt động, tự động gắn vào header `X-Trace-Id`, trường `traceId` của lỗi RFC 9457 và bảng `app_logs`):
+
+1. **Metrics (`GET /metrics`):** Xuất Prometheus RED metrics (`riftreview_http_request_duration_seconds_*`, `riftreview_http_errors_total`) gom theo `url_rule`.
+2. **Traces (OpenTelemetry):** Bật xuất OTLP HTTP tới Jaeger/Tempo bằng biến `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces`.
+3. **Database Logs (`app_logs`):** Log ứng dụng (`app.http`, `app.errors`, ...) được lưu trực tiếp vào bảng `app_logs` (không in ra stdout terminal):
 
 ```bash
-# Chạy kèm mức log chi tiết hơn và lưu đồng thời ra file instance/app.log
-LOG_LEVEL=DEBUG flask --app "app:create_app('devlite')" run --debug 2>&1 | tee -a instance/app.log
+# Xem 20 dòng log mới nhất trên PostgreSQL (Docker)
+docker exec -it rift-pg psql -U postgres -d lol_match_history -c \
+  "SELECT id, created_at, level, method, path, status_code, duration_ms, trace_id, message FROM app_logs ORDER BY id DESC LIMIT 20;"
 
-# Theo dõi realtime hoặc lọc log theo traceId
-tail -f instance/app.log
-grep "trace=<trace_id>" instance/app.log
+# Lọc log theo trace_id cụ thể (trùng X-Trace-Id / OpenTelemetry Trace ID)
+sqlite3 instance/devlite.db \
+  "SELECT created_at, level, logger_name, message, exc_text FROM app_logs WHERE trace_id = '<trace_id>' ORDER BY id ASC;"
 ```
 
 ---
@@ -225,6 +241,15 @@ grep "trace=<trace_id>" instance/app.log
 | :--- | :--- | :--- |
 | `APP_ENV` | `devlite` | Chọn cấu hình: `devlite`, `dev`, `test`, `prod` |
 | `LOG_LEVEL` | `INFO` (`WARNING` ở `test`) | Mức độ log hệ thống (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `LOG_TO_DB` | `true` (`false` ở `test`) | Bật/tắt ghi log vào bảng `app_logs` trong database |
+| `LOG_DB_LEVEL` | `INFO` (`WARNING` ở `prod`) | Mức log tối thiểu được lưu vào bảng `app_logs` |
+| `LOG_RETENTION_DAYS` | `30` | Số ngày lưu giữ log mặc định cho lệnh `flask prune-logs` |
+| `RATE_LIMIT_ENABLED` | `true` (`false` ở `test`) | Bật/tắt Redis rate limiting theo IP |
+| `RATE_LIMIT_OAUTH_MAX` | `20` | Số request tối đa / cửa sổ (`RATE_LIMIT_WINDOW_SEC=60s`) cho `/api/v1/oauth/*` |
+| `RATE_LIMIT_API_MAX` | `120` | Số request tối đa / cửa sổ (`60s`) cho `/api/v1/*` |
+| `METRICS_ENABLED` | `true` | Bật/tắt endpoint Prometheus RED metrics (`GET /metrics`) |
+| `OTEL_ENABLED` | `true` | Bật/tắt OpenTelemetry `FlaskInstrumentor` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` | Endpoint OTLP HTTP nhận traces (ví dụ `http://127.0.0.1:4318/v1/traces`) |
 | `SECRET_KEY` | *(bắt buộc trong `.env`)* | Khóa ký HMAC cho cursor pagination (không commit lên Git) |
 | `OAUTH_CLIENTS` | `{}` | Chuỗi JSON ánh xạ `client_id` → `{secret, scopes}` (xem `.env.example`) |
 | `DATABASE_URL` | `sqlite:///instance/devlite.db` | Chuỗi kết nối SQLAlchemy |
@@ -249,7 +274,9 @@ grep "trace=<trace_id>" instance/app.log
 | `POST /api/v1/oauth/tokens` | Client Creds | Cấp JWT `RS256` (`grant_type=client_credentials`, chỉ nhận `application/json`) |
 | `POST /api/v1/oauth/revocations` | Client Creds | Thu hồi JWT theo `jti` (RFC 7009, chỉ nhận `application/json`) |
 | `GET /api/v1/oauth/google/login` | Public | Bắt đầu đăng nhập Google OAuth (`302` redirect hoặc `?mode=json`, lưu `state`/`nonce` trên Redis) |
-| `GET /api/v1/oauth/google/callback` | Public | Đổi `code` lấy Google ID Token, verify JWKS + `nonce` và trả Bearer token cho Production |
+| `GET /api/v1/oauth/google/callback` | Public | Đổi `code` lấy Google ID Token, verify JWKS + `nonce` và trả Bearer token hoặc redirect ticket |
+| `POST /api/v1/oauth/google/exchange` | Public | Đổi one-time handoff `ticket` lấy Google ID Token (server-to-server cho BFF) |
+| `GET /metrics` | Public | Xuất Prometheus RED metrics (`Rate`, `Errors`, `Duration`) |
 | `GET /api/v1/regions/<region>/players/<gameName>/<tagLine>` | `players:read` | Tra cứu hồ sơ Riot ID (Redis → DB → Riot API) kèm trạng thái cooldown |
 | `POST /api/v1/players/<puuid>/sync-jobs` | `players:sync` | Tạo job đồng bộ bất đồng bộ (hỗ trợ `Idempotency-Key` & cooldown 120s) |
 | `GET /api/v1/sync-jobs/<jobId>` | `players:sync` | Kiểm tra trạng thái job đồng bộ (`createdBy == sub`) |
@@ -265,11 +292,14 @@ grep "trace=<trace_id>" instance/app.log
 ```bash
 cd lol-match-history
 
-# Chạy toàn bộ unit & integration tests backend (90 tests)
+# Chạy toàn bộ unit & integration tests backend (117 tests)
 pytest
 
 # Kiểm tra độ phủ mã nguồn theo ngưỡng nghiệm thu (>= 85%)
 pytest --cov=app/api --cov=app/services --cov-fail-under=85
+
+# Chạy load test Locust (sau khi đã khởi động Flask server ở cổng 5000)
+locust -f tests/load/locustfile.py --host http://127.0.0.1:5000 --headless -u 30 -r 5 -t 20s
 
 # Kiểm tra TypeScript strict và production build cho Frontend Next.js 15
 cd frontend
