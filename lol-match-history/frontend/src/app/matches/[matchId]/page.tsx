@@ -6,6 +6,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import { AlertCircle, ArrowLeft, BarChart3, Loader2 } from "lucide-react";
 
 import { EventFeedPanel } from "@/components/review/EventFeedPanel";
+import { LaneMatchupsPanel } from "@/components/review/LaneMatchupsPanel";
 import { SummonersRiftMinimap } from "@/components/review/SummonersRiftMinimap";
 import { TeamSnapshotColumn } from "@/components/review/TeamSnapshotColumn";
 import { WinProbChart } from "@/components/review/WinProbChart";
@@ -25,6 +26,7 @@ import {
   resolveFocusTeamId,
 } from "@/lib/review-snapshot";
 import type {
+  AnalyticsPlayerContribution,
   MatchReviewResponse,
   ProblemDetails,
   StaticCatalogResponse,
@@ -98,6 +100,23 @@ export default function MatchReviewPage() {
     if (!review) return null;
     return computeSnapshotAtTime(review, chartSeries, selectedTimeMs, selectedEventId);
   }, [review, chartSeries, selectedTimeMs, selectedEventId]);
+
+  const { contributionsByPuuid, mvpPuuid } = useMemo(() => {
+    const map: Record<string, AnalyticsPlayerContribution> = {};
+    let bestPuuid: string | null = null;
+    let bestImpact = -Infinity;
+    for (const c of review?.analytics?.playerContributions ?? []) {
+      map[c.puuid] = c;
+      if (c.totalImpact > bestImpact) {
+        bestImpact = c.totalImpact;
+        bestPuuid = c.puuid;
+      }
+    }
+    return {
+      contributionsByPuuid: map,
+      mvpPuuid: bestImpact > 0 ? bestPuuid : null,
+    };
+  }, [review]);
 
   function handleSelectTime(tsMs: number, eventId: string | null = null) {
     setSelectedTimeMs(tsMs);
@@ -228,6 +247,8 @@ export default function MatchReviewPage() {
           stats={snapshot.yourTeamStats}
           players={snapshot.yourTeamPlayers}
           catalog={catalog}
+          contributionsByPuuid={contributionsByPuuid}
+          mvpPuuid={mvpPuuid}
         />
 
         <SummonersRiftMinimap
@@ -248,8 +269,19 @@ export default function MatchReviewPage() {
           stats={snapshot.enemyTeamStats}
           players={snapshot.enemyTeamPlayers}
           catalog={catalog}
+          contributionsByPuuid={contributionsByPuuid}
+          mvpPuuid={mvpPuuid}
         />
       </div>
+
+      {/* Section 3: Pre-game 5-Lane Matchup Advantage Breakdown */}
+      {review.analytics && review.analytics.laneMatchups.length > 0 && (
+        <LaneMatchupsPanel
+          matchups={review.analytics.laneMatchups}
+          initialBlueWinRate={review.analytics.initialBlueWinRate}
+          catalog={catalog}
+        />
+      )}
     </div>
   );
 }

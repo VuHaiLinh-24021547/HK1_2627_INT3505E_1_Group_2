@@ -68,13 +68,14 @@ lol-match-history/
 │   ├── qa_performance_security_report.md # Báo cáo Automated Testing, Load Test & Security Review
 │   └── task_assigned.md               # Phân công công việc & backlog Tuần 12–15
 ├── frontend/                # Next.js 15 (App Router, TypeScript strict) + Tailwind CSS
+│   ├── Dockerfile                          # Multi-stage standalone production image
 │   ├── src/
 │   │   ├── app/
 │   │   │   ├── api/lol/[...path]/route.ts  # BFF Proxy (/api/lol/*), allowlist & CORS
 │   │   │   ├── matches/[matchId]/page.tsx  # Trang phân tích hậu trận (/review)
 │   │   │   ├── layout.tsx                  # Root layout & điều hướng
 │   │   │   └── page.tsx                    # Trang tra cứu Riot ID & lịch sử đấu
-│   │   ├── components/                     # SearchBar, ProfileCard (Cooldown), Filters, MatchCard
+│   │   ├── components/                     # SearchBar, ProfileCard, Filters, MatchCard, Review (WPA% & LaneMatchups)
 │   │   ├── lib/
 │   │   │   ├── server/bff-auth.ts          # Quản lý & làm mới JWT RS256 ở server-side
 │   │   │   ├── api-client.ts               # Client gọi /api/lol/* chuẩn RFC 9457
@@ -86,9 +87,11 @@ lol-match-history/
 │   └── tsconfig.json
 ├── migrations/              # Alembic database migrations
 ├── tests/
-│   ├── integration/         # Kiểm thử bảo mật, RFC 9457, OAuth, Google OIDC, Hardening & Edge cases
-│   ├── load/                # Kịch bản Locust load test (tests/load/locustfile.py)
-│   └── unit/                # Kiểm thử services, RiotClient, DDragon, ML, OpenAPI, Metrics, Tracing, Logging & CLI
+│   ├── integration/         # Kiểm thử bảo mật, RFC 9457, OAuth, Idempotency, Cursor & Edge cases
+│   └── unit/                # Kiểm thử services, RiotClient, DDragon, ML, /review, Logging, CLI
+├── Dockerfile               # Image Backend Flask + Gunicorn + RQ Worker + LightGBM
+├── docker-entrypoint.sh     # Tự chạy Alembic migration & seed-demo tùy chọn khi khởi động
+├── docker-compose.yml       # Trọn bộ 5 services: Postgres 15, Redis 7, API, RQ Worker, Next.js 15
 ├── .env.example             # File mẫu biến môi trường
 ├── prometheus.yml           # Cấu hình Prometheus scrape /metrics của RiftReview API
 ├── requirements.txt
@@ -182,7 +185,7 @@ docker start rift-pg rift-redis
 
 ```env
 APP_ENV=dev
-DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/lol_match_history
+DATABASE_URL=postgresql+psycopg2://postgres:postgres@localhost:5432/lol_match_history
 REDIS_URL=redis://localhost:6379/0
 ```
 
@@ -225,6 +228,31 @@ flask --app app:create_app train-win-model
 ---
 
 ## 5. Khởi động Service
+
+### Chế độ Docker Compose (Khởi chạy 1 lệnh toàn bộ 5 services — khuyến nghị)
+
+Phù hợp dựng sạch trên máy mới trong `< 3 phút` gồm **PostgreSQL 15 + Redis 7 + Flask API (Gunicorn + LightGBM đóng gói sẵn) + RQ Worker (`sync`) + Next.js 15**:
+
+```bash
+cd lol-match-history
+
+# Dựng và khởi chạy toàn bộ 5 container (tự động chạy Alembic migration + seed-demo)
+docker compose up --build -d
+
+# Kiểm tra trạng thái & healthcheck của cả 5 container
+docker compose ps
+curl http://127.0.0.1:5000/api/v1/health
+
+# Xem log khi cần
+docker compose logs -f api worker frontend
+
+# Tắt hệ thống (thêm -v nếu muốn xóa sạch volume DB/Redis)
+docker compose down
+```
+
+- Web UI: `http://localhost:3000` *(có sẵn dữ liệu demo `Player1#VN2` nếu `SEED_DEMO_ON_START=true`, hoặc tra cứu tài khoản thật khi cấu hình `RIOT_API_KEY` trong `.env`)*.
+- Swagger UI: `http://127.0.0.1:5000/api/v1/docs`.
+- **Chế độ dự phòng offline (`DevLite`):** Khi máy không bật Docker, chỉ cần chạy **Chế độ `devlite`** ở bên dưới (`SQLite + FakeRedis + Thread`), dữ liệu demo khôi phục tức thì bằng `flask --app "app:create_app('devlite')" seed-demo`.
 
 ### Chế độ `devlite` (1 terminal backend + 1 terminal frontend)
 

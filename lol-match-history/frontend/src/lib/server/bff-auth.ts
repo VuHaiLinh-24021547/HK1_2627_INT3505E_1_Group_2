@@ -33,19 +33,22 @@ export async function getServerClientToken(forceRefresh = false): Promise<string
 
   const fetchPromise = (async (): Promise<string | null> => {
     try {
-      const form = new URLSearchParams({
+      const payload: Record<string, string> = {
         grant_type: "client_credentials",
         client_id: clientId,
         client_secret: clientSecret,
-        scope: "players:read matches:read sync:write",
-      });
+      };
+      const configuredScope = process.env.BACKEND_OAUTH_SCOPES?.trim();
+      if (configuredScope) {
+        payload.scope = configuredScope;
+      }
       const res = await fetch(`${getBackendBaseUrl()}/api/v1/oauth/tokens`, {
         method: "POST",
         headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
+          "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: form.toString(),
+        body: JSON.stringify(payload),
         cache: "no-store",
       });
       if (!res.ok) {

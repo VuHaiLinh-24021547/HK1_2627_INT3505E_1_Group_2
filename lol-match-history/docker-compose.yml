@@ -1,0 +1,126 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: riftreview-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-riftreview}
+      POSTGRES_USER: ${POSTGRES_USER:-riftreview}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-riftreview}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-riftreview} -d ${POSTGRES_DB:-riftreview}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: riftreview-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: riftreview-api
+    environment:
+      APP_ENV: ${DOCKER_APP_ENV:-dev}
+      SECRET_KEY: ${SECRET_KEY:-docker-dev-secret-key-change-in-production-32chars}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-riftreview}:${POSTGRES_PASSWORD:-riftreview}@postgres:5432/${POSTGRES_DB:-riftreview}
+      REDIS_URL: redis://redis:6379/0
+      USE_FAKE_REDIS: "false"
+      SYNC_MODE: rq
+      LOG_TO_DB: ${LOG_TO_DB:-true}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      RIOT_API_KEY: ${RIOT_API_KEY:-}
+      ENABLE_DEV_OAUTH: ${ENABLE_DEV_OAUTH:-true}
+      OAUTH_CLIENTS: '${OAUTH_CLIENTS:-{"demo-client":{"secret":"demo-secret","scopes":["players:read","players:sync","matches:read","static:read"]}}}'
+      GOOGLE_OAUTH_ENABLED: ${GOOGLE_OAUTH_ENABLED:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://127.0.0.1:5000/api/v1/oauth/google/callback}
+      OAUTH_ALLOWED_NEXT_ORIGINS: ${OAUTH_ALLOWED_NEXT_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      RUN_MIGRATIONS: "true"
+      SEED_DEMO_ON_START: ${SEED_DEMO_ON_START:-true}
+    ports:
+      - "${API_PORT:-5000}:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:5000/api/v1/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: riftreview-worker
+    command: ["rq", "worker", "sync", "--url", "redis://redis:6379/0"]
+    environment:
+      APP_ENV: ${DOCKER_APP_ENV:-dev}
+      SECRET_KEY: ${SECRET_KEY:-docker-dev-secret-key-change-in-production-32chars}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-riftreview}:${POSTGRES_PASSWORD:-riftreview}@postgres:5432/${POSTGRES_DB:-riftreview}
+      REDIS_URL: redis://redis:6379/0
+      USE_FAKE_REDIS: "false"
+      SYNC_MODE: rq
+      LOG_TO_DB: ${LOG_TO_DB:-true}
+      RIOT_API_KEY: ${RIOT_API_KEY:-}
+      OAUTH_CLIENTS: '${OAUTH_CLIENTS:-{"demo-client":{"secret":"demo-secret","scopes":["players:read","players:sync","matches:read","static:read"]}}}'
+      RUN_MIGRATIONS: "false"
+      SEED_DEMO_ON_START: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: riftreview-frontend
+    environment:
+      BACKEND_API_URL: http://api:5000
+      BACKEND_CLIENT_ID: ${BACKEND_CLIENT_ID:-demo-client}
+      BACKEND_CLIENT_SECRET: ${BACKEND_CLIENT_SECRET:-demo-secret}
+      BACKEND_OAUTH_SCOPES: ${BACKEND_OAUTH_SCOPES:-players:read players:sync matches:read static:read}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
