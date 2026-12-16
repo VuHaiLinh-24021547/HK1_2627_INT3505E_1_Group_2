@@ -11,7 +11,7 @@ from sqlalchemy import select, tuple_
 from ..extensions import db
 from ..models import StaticAsset
 from ..services.ddragon_service import compute_etag, get_static_catalog
-from . import api_v1
+from . import api_v1, api_v2
 from .auth import require_scopes
 from .common import validate_query_params
 from .errors import ApiError
@@ -60,6 +60,7 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
 
 
 @api_v1.get("/static-catalogs")
+@api_v2.get("/static-catalogs")
 @require_scopes("static:read")
 def list_static_catalogs():
     q = validate_query_params(StaticCatalogListQuery)
@@ -139,6 +140,7 @@ def list_static_catalogs():
 
 
 @api_v1.get("/static-catalogs/<patch>")
+@api_v2.get("/static-catalogs/<patch>")
 @require_scopes("static:read")
 def get_static_catalog_endpoint(patch: str):
     q = validate_query_params(StaticCatalogDetailQuery)

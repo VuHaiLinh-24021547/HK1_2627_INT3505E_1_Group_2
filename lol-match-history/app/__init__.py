@@ -67,6 +67,7 @@ def create_app(config_name: str | None = None) -> Flask:
 
     # Instrument Flask with OpenTelemetry BEFORE registering before_request so spans are active first
     from .api.rate_limit import detect_injection_attempt, enforce_rate_limit
+    from .api.versioning import apply_version_headers, check_unsupported_api_version
     from .services.log_retention import maybe_auto_prune_logs
     from .tracing import active_otel_trace_id, init_tracing
 
@@ -76,6 +77,7 @@ def create_app(config_name: str | None = None) -> Flask:
     def _assign_trace_id():
         g.trace_id = active_otel_trace_id() or uuid.uuid4().hex
         g.request_start_time = time.perf_counter()
+        check_unsupported_api_version()
         detect_injection_attempt()
         enforce_rate_limit()
 
@@ -87,12 +89,14 @@ def create_app(config_name: str | None = None) -> Flask:
         for k, v in (getattr(g, "rate_limit_headers", None) or {}).items():
             response.headers.setdefault(k, v)
 
+        apply_version_headers(response)
+
         # HTTP Security Headers
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
-        if not request.path.startswith("/api/v1/docs"):
+        if not (request.path.startswith("/api/v1/docs") or request.path.startswith("/api/v2/docs")):
             response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
         if request.is_secure or env_name == "prod":
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")

@@ -14,7 +14,7 @@ from flask import current_app, jsonify, redirect, request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..extensions import get_redis
-from . import api_v1
+from . import api_v1, api_v2
 from .auth import decode_google_id_token, issue_access_token, revoke_token
 from .common import validate_query_params
 from .errors import ApiError
@@ -114,6 +114,7 @@ def _authenticate_oauth_client(body_client_id: str | None, body_secret: str | No
 
 
 @api_v1.post("/oauth/tokens")
+@api_v2.post("/oauth/tokens")
 def create_token():
     _ensure_dev_oauth_enabled()
     data = _parse_oauth_payload()
@@ -153,6 +154,7 @@ def create_token():
 
 
 @api_v1.post("/oauth/revocations")
+@api_v2.post("/oauth/revocations")
 def revoke_oauth_token():
     _ensure_dev_oauth_enabled()
     data = _parse_oauth_payload()
@@ -217,6 +219,7 @@ def _validate_next_url(raw_next: str | None) -> str | None:
 
 
 @api_v1.get("/oauth/google/login")
+@api_v2.get("/oauth/google/login")
 def google_oauth_login():
     _ensure_google_oauth_enabled(require_secret=False)
     cfg = current_app.config
@@ -249,6 +252,7 @@ def google_oauth_login():
 
 
 @api_v1.get("/oauth/google/callback")
+@api_v2.get("/oauth/google/callback")
 def google_oauth_callback():
     _ensure_google_oauth_enabled(require_secret=True)
     cfg = current_app.config
@@ -341,6 +345,7 @@ def google_oauth_callback():
 
 
 @api_v1.post("/oauth/google/exchange")
+@api_v2.post("/oauth/google/exchange")
 def google_oauth_exchange_ticket():
     """Redeem a single-use short-lived OAuth handoff ticket from the frontend BFF."""
     _ensure_google_oauth_enabled(require_secret=False)

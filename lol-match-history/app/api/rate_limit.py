@@ -1,4 +1,4 @@
-"""Redis-backed API rate limiting and injection attempt detection for /api/v1/*."""
+"""Redis-backed API rate limiting and injection attempt detection for /api/v1/* and /api/v2/*."""
 from __future__ import annotations
 
 import logging
@@ -10,11 +10,20 @@ from flask import current_app, g, request
 from ..exceptions import ApiError
 from ..extensions import get_redis
 from ..metrics import record_security_event
+from .versioning import is_supported_api_path
 
 log = logging.getLogger("app.security")
 
 RATE_LIMIT_PREFIX = "ratelimit:"
-_EXEMPT_PREFIXES = ("/api/v1/health", "/api/v1/docs", "/api/v1/openapi.yaml")
+_EXEMPT_PREFIXES = (
+    "/api/v1/health",
+    "/api/v1/docs",
+    "/api/v1/openapi.yaml",
+    "/api/v2/health",
+    "/api/v2/docs",
+    "/api/v2/openapi.yaml",
+    "/api/versions",
+)
 
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("sqli", re.compile(r"(?:\bunion\b\s+\bselect\b|'\s*or\s+['\d]+\s*=\s*['\d]+|;\s*drop\s+table\b)", re.IGNORECASE)),
@@ -26,7 +35,7 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 def detect_injection_attempt() -> str | None:
     """Inspect request path, query string, and small body for common injection signatures."""
-    if not request.path.startswith("/api/v1/"):
+    if not is_supported_api_path(request.path):
         return None
     parts = [unquote(request.path), unquote(request.query_string.decode("utf-8", errors="ignore"))]
     if request.method in {"POST", "PUT", "PATCH"} and (request.content_length or 0) <= 16384:
@@ -58,17 +67,17 @@ def _client_ip() -> str:
 
 
 def enforce_rate_limit() -> None:
-    """Enforce per-IP Redis rate limits for /api/v1/oauth/* and /api/v1/*."""
+    """Enforce per-IP Redis rate limits for /api/v{1,2}/oauth/* and /api/v{1,2}/*."""
     cfg = current_app.config
     if not cfg.get("RATE_LIMIT_ENABLED", False):
         return
 
     path = request.path
-    if not path.startswith("/api/v1/") or any(path.startswith(p) for p in _EXEMPT_PREFIXES):
+    if not is_supported_api_path(path) or any(path.startswith(p) for p in _EXEMPT_PREFIXES):
         return
 
     window_sec = int(cfg.get("RATE_LIMIT_WINDOW_SEC", 60))
-    if path.startswith("/api/v1/oauth/"):
+    if path.startswith("/api/v1/oauth/") or path.startswith("/api/v2/oauth/"):
         bucket = "oauth"
         limit = int(cfg.get("RATE_LIMIT_OAUTH_MAX", 20))
     else:

@@ -32,6 +32,8 @@ class Config:
     MAX_CONTENT_LENGTH = int(os.getenv("MAX_CONTENT_LENGTH", str(1 * 1024 * 1024)))
     JSON_SORT_KEYS = False
     API_VERSION = "1.0.0"
+    API_V2_VERSION = "2.0.0"
+    API_V1_SUNSET = os.getenv("API_V1_SUNSET", "Wed, 31 Dec 2026 23:59:59 GMT")
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
     LOG_TO_DB = os.getenv("LOG_TO_DB", "true").lower() in {"1", "true", "yes"}
     LOG_DB_LEVEL = os.getenv("LOG_DB_LEVEL", "INFO").upper()

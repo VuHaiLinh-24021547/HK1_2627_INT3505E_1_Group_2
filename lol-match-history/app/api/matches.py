@@ -15,7 +15,7 @@ from ..ml.model import analyze_match_review
 from ..models import Match, MatchParticipant
 from ..services.riot_client import normalize_region
 from ..services.timeline_service import get_or_fetch_timeline, serialize_timeline_for_review
-from . import api_v1
+from . import api_v1, api_v2
 from .auth import require_scopes
 from .common import extract_keystone, format_riot_id, validate_query_params
 from .errors import ApiError
@@ -97,6 +97,7 @@ def _group_item_purchases(timeline_payload: dict[str, Any] | None) -> dict[int, 
 
 
 @api_v1.get("/matches/<match_id>/review")
+@api_v2.get("/matches/<match_id>/review")
 @require_scopes("matches:read")
 def get_match_review(match_id: str):
     """Return scoreboard, lazy-fetched timeline, and LightGBM/heuristic analytics for a match."""

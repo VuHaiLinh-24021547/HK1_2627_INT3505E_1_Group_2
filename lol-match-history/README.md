@@ -278,12 +278,14 @@ cd lol-match-history/frontend
 npm run dev
 ```
 
-### Chế độ `dev` (PostgreSQL + Redis + RQ Worker)
+### Chế độ `dev` (PostgreSQL + Redis + RQ Worker — tắt `rate_limit`)
+
+Phù hợp khi phát triển hoặc chạy test tải cục bộ cần tắt giới hạn request (`RATE_LIMIT_ENABLED=false`):
 
 ```bash
-# Terminal 1: Flask API server
+# Terminal 1: Flask API server (tắt rate limit)
 cd lol-match-history && source .venv/bin/activate
-flask --app app:create_app run --debug
+RATE_LIMIT_ENABLED=false flask --app "app:create_app('dev')" run --debug
 
 # Terminal 2: RQ worker xử lý hàng đợi "sync" (bắt buộc khi SYNC_MODE=rq)
 cd lol-match-history && source .venv/bin/activate
@@ -292,6 +294,28 @@ rq worker --url redis://localhost:6379/0 sync
 # Terminal 3: Next.js Frontend + BFF Proxy
 cd lol-match-history/frontend
 npm run dev
+```
+
+### Chế độ `prod` (PostgreSQL + Redis + RQ Worker — bật `rate_limit`)
+
+Chế độ production bắt buộc bật kiểm soát bảo mật (`ENABLE_DEV_OAUTH=false`, `RATE_LIMIT_ENABLED=true`) và cấu hình xác thực JWT/Google OAuth (`JWT_PUBLIC_KEY_PEM`, `JWT_JWKS_URL`, hoặc `GOOGLE_OAUTH_ENABLED=true` kèm `GOOGLE_CLIENT_ID`) trong `.env`:
+
+```bash
+# Chuẩn bị DB migration cho prod
+cd lol-match-history && source .venv/bin/activate
+APP_ENV=prod flask --app "app:create_app('prod')" db upgrade
+
+# Terminal 1: Flask API server (production mode, không --debug)
+cd lol-match-history && source .venv/bin/activate
+APP_ENV=prod RATE_LIMIT_ENABLED=true flask --app "app:create_app('prod')" run --host 0.0.0.0 --port 5000
+
+# Terminal 2: RQ worker xử lý hàng đợi "sync"
+cd lol-match-history && source .venv/bin/activate
+APP_ENV=prod rq worker --url redis://localhost:6379/0 sync
+
+# Terminal 3: Next.js Frontend (production build)
+cd lol-match-history/frontend
+npm run build && npm run start
 ```
 
 ### Tài liệu API (Swagger UI)

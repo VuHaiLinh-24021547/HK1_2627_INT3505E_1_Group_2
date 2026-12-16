@@ -12,7 +12,7 @@ from ..constants import INT32_MAX
 from ..extensions import db
 from ..models import Match, MatchParticipant, Player
 from ..services.player_service import get_player_by_riot_id
-from . import api_v1
+from . import api_v1, api_v2
 from .auth import require_scopes
 from .common import extract_keystone, format_riot_id, validate_puuid, validate_query_params
 from .errors import ApiError
@@ -30,6 +30,7 @@ class MatchListQuery(BaseModel):
 
 
 @api_v1.get("/regions/<region>/players/<game_name>/<tag_line>")
+@api_v2.get("/regions/<region>/players/<game_name>/<tag_line>")
 @require_scopes("players:read")
 def get_player_profile(region: str, game_name: str, tag_line: str):
     profile = get_player_by_riot_id(region, game_name, tag_line)
@@ -37,6 +38,7 @@ def get_player_profile(region: str, game_name: str, tag_line: str):
 
 
 @api_v1.get("/players/<puuid>/matches")
+@api_v2.get("/players/<puuid>/matches")
 @require_scopes("matches:read")
 def list_player_matches(puuid: str):
     """Trả về lịch sử đấu phân trang cursor, lọc và thống kê tổng hợp của người chơi."""

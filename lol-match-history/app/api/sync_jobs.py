@@ -14,11 +14,12 @@ from ..extensions import db, get_redis
 from ..models import Player
 from ..services.riot_client import normalize_region
 from ..services.sync_service import enqueue_sync_job
-from . import api_v1
+from . import api_v1, api_v2
 from .auth import require_scopes
 from .common import validate_puuid
 from .errors import ApiError
 from .idempotency import abort_idempotency, begin_idempotency, complete_idempotency, compute_request_hash, parse_idempotency_key
+from .versioning import get_request_api_prefix, is_v2_request, record_ignored_fields
 
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
 
@@ -42,6 +43,7 @@ def _public_job(job: dict) -> dict:
 
 
 @api_v1.post("/players/<puuid>/sync-jobs")
+@api_v2.post("/players/<puuid>/sync-jobs")
 @require_scopes("players:sync")
 def create_sync_job(puuid: str):
     validate_puuid(puuid)
@@ -70,7 +72,15 @@ def create_sync_job(puuid: str):
         if not isinstance(data, dict):
             raise ApiError(400, "MALFORMED_JSON", "Request body must be a JSON object.")
 
-        req = SyncJobRequest.model_validate(data)
+        if is_v2_request():
+            known_fields = set(SyncJobRequest.model_fields.keys())
+            unknown_fields = [k for k in data if k not in known_fields]
+            if unknown_fields:
+                record_ignored_fields(unknown_fields)
+            payload_to_validate = {k: v for k, v in data.items() if k in known_fields}
+            req = SyncJobRequest.model_validate(payload_to_validate)
+        else:
+            req = SyncJobRequest.model_validate(data)
 
         player = db.session.get(Player, puuid)
         if player is None:
@@ -121,7 +131,7 @@ def create_sync_job(puuid: str):
         latest_raw = r.get(f"{SYNC_JOB_PREFIX}{job_id}")
         if latest_raw:
             job_record = json.loads(latest_raw)
-        location = f"/api/v1/sync-jobs/{job_id}"
+        location = f"{get_request_api_prefix()}/sync-jobs/{job_id}"
 
         resp = jsonify(_public_job(job_record))
         resp.status_code = 202
@@ -144,6 +154,7 @@ def create_sync_job(puuid: str):
 
 
 @api_v1.get("/sync-jobs/<job_id>")
+@api_v2.get("/sync-jobs/<job_id>")
 @require_scopes("players:sync")
 def get_sync_job(job_id: str):
     if not job_id or not _JOB_ID_RE.match(job_id):
